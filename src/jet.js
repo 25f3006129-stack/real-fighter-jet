@@ -527,6 +527,69 @@ export function createFighterJet() {
   tailStrobe.position.set(-2.95, 3.65, 6.25);
   visual.add(tailStrobe);
 
+  // ---------- 6. Retractable Tricycle Landing Gear + Dorsal Airbrake + Landing Lights ----------
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.9, metalness: 0.05 });
+  const gearPivots = [];
+  const wheels = [];
+
+  // Nose landing gear strut + dual wheels + landing spotlight
+  const noseGearPivot = new THREE.Group();
+  noseGearPivot.position.set(0, -0.45, -6.2);
+  const noseStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.95, 8), titaniumMat);
+  noseStrut.position.y = -0.95;
+  noseGearPivot.add(noseStrut);
+  const noseWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.34, 12), tireMat);
+  noseWheel.rotation.z = Math.PI / 2;
+  noseWheel.position.y = -1.82;
+  noseGearPivot.add(noseWheel);
+  wheels.push(noseWheel);
+
+  const landingLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfff8df })
+  );
+  landingLamp.position.set(0, -0.58, -0.22);
+  noseGearPivot.add(landingLamp);
+  visual.add(noseGearPivot);
+  gearPivots.push(noseGearPivot);
+
+  // Twin main landing gear struts + wheels under wing roots
+  for (const side of [-1, 1]) {
+    const mainPivot = new THREE.Group();
+    mainPivot.position.set(side * 2.15, -0.42, 1.25);
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 2.05, 8), titaniumMat);
+    strut.position.y = -1.0;
+    mainPivot.add(strut);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.44, 14), tireMat);
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(side * 0.22, -1.78, 0);
+    mainPivot.add(wheel);
+    wheels.push(wheel);
+
+    // Gear bay door hinged beside strut
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 1.75), radomeMat);
+    door.position.set(side * 0.45, -0.1, 0);
+    door.rotation.z = side * -1.1;
+    mainPivot.add(door);
+
+    visual.add(mainPivot);
+    gearPivots.push(mainPivot);
+  }
+
+  // Real dynamic landing spotlight illuminating the runway at night/storms
+  const landingLight = new THREE.SpotLight(0xfff4d4, 0, 120, Math.PI / 5, 0.55, 1.4);
+  landingLight.position.set(0, -1.0, -6.4);
+  landingLight.target.position.set(0, -8.0, -45.0);
+  visual.add(landingLight, landingLight.target);
+
+  // Articulated dorsal airbrake panel behind canopy spine
+  const brakePivot = new THREE.Group();
+  brakePivot.position.set(0, 0.92, -0.2);
+  const brakePanel = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.11, 2.25), radomeMat);
+  brakePanel.position.set(0, 0.06, 1.12);
+  brakePivot.add(brakePanel);
+  visual.add(brakePivot);
+
   // Wingtip vortex world anchor markers
   const leftTip = new THREE.Object3D();
   leftTip.position.set(-7.8, 0.06, 3.6);
@@ -538,7 +601,21 @@ export function createFighterJet() {
   rightExhaust.position.set(1.06, 0.06, 9.2);
   visual.add(leftTip, rightTip, leftExhaust, rightExhaust);
 
-  function updateVisuals(time, throttle, pitchInput, rollInput, yawInput) {
+  function applyLivery(spec) {
+    if (!spec || !spec.livery) return;
+    airframeMat.color.setHex(spec.livery.baseColor);
+    stripeMat.color.setHex(spec.livery.stripeColor);
+    radomeMat.color.setHex(spec.livery.radomeColor);
+    canopyMat.color.setHex(spec.livery.canopyColor);
+  }
+
+  function updateVisuals(time, throttle, pitchInput, rollInput, yawInput, extra = {}) {
+    const abActive = extra.afterburner ?? throttle > 0.55;
+    const gearProgress = extra.gearProgress ?? 0;
+    const airbrakeProgress = extra.airbrakeProgress ?? 0;
+    const canopyOpen = extra.canopyOpen ?? 0;
+    const groundSpeed = extra.onGround ? extra.airspeed || 0 : 0;
+
     // Control surfaces deflect smoothly
     for (const a of ailerons) {
       a.pivot.rotation.x = rollInput * a.side * 0.42;
@@ -555,19 +632,37 @@ export function createFighterJet() {
       n.rotation.y = yawInput * 0.14;
     }
 
-    // Afterburner engagement above 0.55 throttle (peaks at 1.0)
-    const ab = THREE.MathUtils.clamp((throttle - 0.50) / 0.50, 0, 1);
+    // Retractable landing gear animation & wheel roll
+    for (const gp of gearPivots) {
+      gp.rotation.x = (1.0 - gearProgress) * 1.48;
+      gp.visible = gearProgress > 0.06;
+    }
+    if (groundSpeed > 0.5) {
+      for (const w of wheels) w.rotation.x += groundSpeed * 0.03;
+    }
+    landingLamp.visible = gearProgress > 0.5;
+    landingLight.intensity = gearProgress > 0.5 ? 24.0 : 0.0;
+
+    // Dorsal airbrake hinge
+    brakePivot.rotation.x = airbrakeProgress * 0.92;
+
+    // Canopy hinge tilts slightly open when parked slow on runway
+    canopy.position.y = 0.66 + canopyOpen * 0.24;
+    canopy.rotation.x = -canopyOpen * 0.36;
+
+    // Afterburner engagement
+    const ab = abActive ? THREE.MathUtils.clamp((throttle - 0.35) / 0.65, 0.35, 1.0) : Math.max(0, (throttle - 0.72) / 0.28) * 0.38;
     abPlumeMat.uniforms.uTime.value = time;
     abPlumeMat.uniforms.uIntensity.value = ab * (0.85 + 0.15 * Math.sin(time * 41.0));
-    abCoreMat.opacity = Math.max(0.18, ab * 0.96);
+    abCoreMat.opacity = Math.max(0.14, ab * 0.96);
 
-    const plumeLen = 0.48 + ab * 0.92 + Math.sin(time * 47.0) * 0.05 * ab;
+    const plumeLen = 0.45 + ab * 0.96 + Math.sin(time * 47.0) * 0.05 * ab;
     for (const c of abCones) {
       c.scale.set(0.85 + ab * 0.3, 0.85 + ab * 0.3, plumeLen);
     }
     for (let i = 0; i < abDiamonds.length; i++) {
       const pulse = 0.82 + 0.18 * Math.sin(time * 38.0 + i * 1.4);
-      abDiamonds[i].material.opacity = Math.max(0, ab - 0.18) * 0.92 * pulse;
+      abDiamonds[i].material.opacity = Math.max(0, ab - 0.16) * 0.92 * pulse;
     }
 
     abLight.intensity = ab * 12.0;
@@ -584,6 +679,7 @@ export function createFighterJet() {
     rightTip,
     leftExhaust,
     rightExhaust,
+    applyLivery,
     updateVisuals
   };
 }

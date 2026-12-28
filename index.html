@@ -3,94 +3,97 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>VX-99 Valkyrie — Photoreal Fighter Jet Simulator</title>
+    <title>VX-99 Valkyrie — 3D Combat Flight Simulator</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b141f'/%3E%3Cpath d='M16 4l4 10 8 5-8 2-2 7-2-2-2 2-2-7-8-2 8-5z' fill='%23ff9c42'/%3E%3C/svg%3E" />
     <meta
       name="description"
-      content="Real-time WebGL2 fighter jet game featuring PBR stealth aircraft, ridged fractal canyon terrain, procedural forest, interior-mapped city, 30-wave ocean with SSR, ray-marched vapor cone, volumetric storm clouds, god rays, and anamorphic lens streaks."
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap"
-      rel="stylesheet"
+      content="3D browser combat flight simulator featuring photorealistic botanical forests, 5 biomes, 8 weather presets, functional airbases with takeoff and landing, 3 selectable jets, 8-state enemy AI, 6 camera modes, and HDR rendering."
     />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <canvas id="game-canvas" aria-label="VX-99 Valkyrie 3D Fighter Jet Viewport"></canvas>
+    <canvas id="game-canvas" aria-label="VX-99 Valkyrie 3D Viewport"></canvas>
 
-    <!-- Live Title Overlay -->
-    <div id="title-screen" class="overlay title-screen">
-      <div class="title-scrim"></div>
-      <div class="title-content">
-        <div class="title-kicker">OPERATION HARBOR TEMPEST</div>
-        <h1 class="title-logo">VX-99 <span>VALKYRIE</span></h1>
-        <p class="title-subtitle">
-          Coastal air-superiority sortie across a procedural metropolis, ridged canyon gorge, and storm-lit sea.
-        </p>
-        <div class="title-actions">
-          <button id="btn-launch" class="btn-primary" type="button">
-            <span>LAUNCH SORTIE</span>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M5 12h14M13 5l7 7-7 7" />
-            </svg>
-          </button>
-          <button id="btn-showcase" class="btn-secondary" type="button">FREE FLIGHT</button>
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="overlay loading-screen">
+      <div class="loading-box">
+        <div class="kicker">INITIALIZING FLIGHT SYSTEMS</div>
+        <h2>VX-99 <span>VALKYRIE</span></h2>
+        <div class="loading-bar"><i id="loading-fill"></i></div>
+        <div id="loading-text" class="loading-text">Generating terrain &amp; botanical atlases...</div>
+      </div>
+    </div>
+
+    <!-- Main Menu Overlay (live 3D world behind!) -->
+    <div id="main-menu" class="overlay main-menu hidden">
+      <div class="menu-scrim"></div>
+      <div class="menu-shell">
+        <div class="menu-header">
+          <div class="kicker">MODERN COMBAT FLIGHT SIMULATOR</div>
+          <h1 class="menu-logo">VX-99 <span>VALKYRIE</span></h1>
         </div>
-        <div class="title-controls">
-          <div><kbd>W</kbd><kbd>S</kbd> Pitch</div>
-          <div><kbd>A</kbd><kbd>D</kbd> Roll</div>
-          <div><kbd>Q</kbd><kbd>E</kbd> Yaw</div>
-          <div><kbd>SHIFT</kbd><kbd>CTRL</kbd> Thrust</div>
-          <div><kbd>SPACE</kbd> Cannon</div>
-          <div><kbd>F</kbd> Missile</div>
-          <div><kbd>C</kbd> Camera</div>
-          <div><kbd>TAB</kbd> FX Lab</div>
+
+        <div class="menu-layout">
+          <nav class="menu-nav" aria-label="Main Menu">
+            <button type="button" class="nav-btn primary" data-menu-action="start">START GAME</button>
+            <button type="button" class="nav-btn" data-panel="campaign">CAMPAIGN</button>
+            <button type="button" class="nav-btn" data-panel="quick">QUICK MISSION</button>
+            <button type="button" class="nav-btn" data-panel="free">FREE FLIGHT</button>
+            <button type="button" class="nav-btn" data-panel="training">TRAINING</button>
+            <button type="button" class="nav-btn" data-panel="aircraft">AIRCRAFT</button>
+            <button type="button" class="nav-btn" data-panel="settings">SETTINGS</button>
+            <button type="button" class="nav-btn" data-panel="controls">CONTROLS</button>
+            <button type="button" class="nav-btn" data-panel="credits">CREDITS</button>
+          </nav>
+
+          <!-- Context Sub-Panel -->
+          <section id="menu-drawer" class="menu-drawer hidden" aria-live="polite"></section>
         </div>
       </div>
     </div>
 
-    <!-- In-Flight Holographic HUD -->
+    <!-- In-Flight Professional Aviation HUD -->
     <div id="hud" class="hud hidden">
       <div class="hud-vignette" id="hud-vignette"></div>
 
-      <!-- Top Compass Strip -->
+      <!-- Top Mission & Compass Bar -->
       <div class="hud-top">
-        <div class="hud-mission-pill">
-          <span class="hud-label">WAVE</span>
-          <span id="hud-wave" class="hud-num">01</span>
-          <span class="hud-sep">|</span>
-          <span class="hud-label">TGT</span>
-          <span id="hud-targets" class="hud-num">00</span>
-          <span class="hud-sep">|</span>
-          <span class="hud-label">SCORE</span>
-          <span id="hud-score" class="hud-num">0000</span>
+        <div class="hud-top-left">
+          <div class="hud-pill">
+            <span id="hud-mission-title" class="hud-title-text">FREE FLIGHT</span>
+          </div>
+          <div id="hud-objective" class="hud-objective">Take off from the runway and explore.</div>
         </div>
 
         <div class="hud-compass-wrap">
           <div class="hud-compass-marker"></div>
           <div id="hud-compass-strip" class="hud-compass-strip"></div>
-          <div id="hud-heading-readout" class="hud-heading-readout">042</div>
+          <div id="hud-heading-readout" class="hud-heading-readout">000</div>
         </div>
 
-        <div class="hud-right-actions">
-          <button id="btn-cam" class="hud-chip" type="button" title="Cycle Camera (C)">CAM: <span id="hud-cam-name">CHASE</span></button>
-          <button id="btn-fx" class="hud-chip" type="button" title="Graphics & FX Lab (Tab)">FX LAB</button>
-          <button id="btn-audio" class="hud-chip" type="button" title="Toggle Audio (M)">SFX</button>
+        <div class="hud-top-right">
+          <div class="hud-pill">
+            <span class="lbl">TGT</span> <strong id="hud-targets">0</strong>
+            <span class="sep">|</span>
+            <span class="lbl">SCR</span> <strong id="hud-score">0</strong>
+          </div>
+          <div class="hud-btns">
+            <button id="btn-cam" class="hud-chip" type="button">CAM: <span id="hud-cam-name">CHASE</span></button>
+            <button id="btn-pause" class="hud-chip" type="button">PAUSE</button>
+          </div>
         </div>
       </div>
 
-      <!-- Center Pitch Ladder & Reticle -->
+      <!-- Center Pitch Ladder, Reticle, Hit Marker & Priority Warning Stack -->
       <div class="hud-center">
         <div id="hud-horizon" class="hud-horizon">
           <div class="horizon-line"></div>
           <div id="hud-pitch-ladder" class="hud-pitch-ladder"></div>
         </div>
 
-        <div class="hud-bore-crosshair" id="hud-crosshair">
-          <svg viewBox="0 0 120 120" width="120" height="120">
-            <circle cx="60" cy="60" r="18" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 5" opacity="0.72" />
+        <div class="hud-crosshair">
+          <svg viewBox="0 0 120 120" width="110" height="110">
+            <circle cx="60" cy="60" r="18" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 5" opacity="0.7" />
             <line x1="22" y1="60" x2="40" y2="60" stroke="currentColor" stroke-width="1.4" />
             <line x1="80" y1="60" x2="98" y2="60" stroke="currentColor" stroke-width="1.4" />
             <line x1="60" y1="30" x2="60" y2="40" stroke="currentColor" stroke-width="1.4" />
@@ -98,158 +101,104 @@
           </svg>
         </div>
 
-        <div id="hud-mach-banner" class="hud-mach-banner">TRANSONIC // MACH CONE</div>
+        <div id="hud-hit-marker" class="hud-hit-marker"></div>
+        <div id="hud-warning-banner" class="hud-warning-banner"></div>
         <div id="hud-lock-banner" class="hud-lock-banner">LOCK</div>
-        <div id="hud-warning-banner" class="hud-warning-banner">PULL UP</div>
+        <div id="hud-tutorial-card" class="hud-tutorial-card hidden"></div>
       </div>
 
-      <!-- Dynamic 3D Target Projections -->
+      <!-- 3D Projected Target & Checkpoint Indicators -->
       <div id="hud-targets-layer" class="hud-targets-layer"></div>
 
-      <!-- Left Airspeed & Throttle -->
-      <div class="hud-tape hud-left">
-        <div class="hud-readout-block">
+      <!-- Left Airspeed / Throttle / Flight Mode -->
+      <div class="hud-side hud-left">
+        <div class="hud-card">
           <div class="hud-tag">IAS KTS</div>
-          <div id="hud-speed" class="hud-big-num">480</div>
-          <div class="hud-sub-num">M <span id="hud-mach">0.73</span></div>
+          <div id="hud-speed" class="hud-big">000</div>
+          <div class="hud-sub">M <span id="hud-mach">0.00</span></div>
         </div>
-        <div class="hud-bar-wrap">
-          <div class="hud-bar-label">THR <span id="hud-throttle-pct">78%</span></div>
-          <div class="hud-bar-track">
-            <div id="hud-throttle-fill" class="hud-bar-fill throttle"></div>
+        <div class="hud-meter">
+          <div class="hud-meter-lbl"><span>THR</span><span id="hud-thr-pct">0%</span></div>
+          <div class="hud-track"><i id="hud-thr-fill" class="fill-thr"></i></div>
+          <div class="hud-status-row">
+            <span id="hud-ab-tag" class="tag">AB</span>
+            <span id="hud-brake-tag" class="tag">BRK</span>
+            <span id="hud-gear-tag" class="tag on">GEAR</span>
           </div>
-          <div id="hud-ab-tag" class="hud-ab-tag">AB</div>
         </div>
-        <div class="hud-mini-stats">
-          <div>G <span id="hud-g">1.0</span></div>
-          <div>AOA <span id="hud-aoa">2.4°</span></div>
+        <div class="hud-mini-grid">
+          <div>G <strong id="hud-g">1.0</strong></div>
+          <div>AOA <strong id="hud-aoa">0.0°</strong></div>
+          <div>PITCH <strong id="hud-pitch">0°</strong></div>
+          <div>ROLL <strong id="hud-roll">0°</strong></div>
         </div>
       </div>
 
-      <!-- Right Altitude & Integrity -->
-      <div class="hud-tape hud-right">
-        <div class="hud-readout-block">
-          <div class="hud-tag">ALT FT</div>
-          <div id="hud-alt" class="hud-big-num">0480</div>
-          <div class="hud-sub-num">VSI <span id="hud-vsi">+000</span></div>
+      <!-- Right Altitude / Hull / Weapons / Radar -->
+      <div class="hud-side hud-right">
+        <div class="hud-card">
+          <div class="hud-tag">ALT FT (MSL)</div>
+          <div id="hud-alt" class="hud-big">0000</div>
+          <div class="hud-sub">VSI <span id="hud-vsi">+000</span> · AGL <span id="hud-agl">0</span></div>
         </div>
-        <div class="hud-bar-wrap">
-          <div class="hud-bar-label">HULL <span id="hud-hull-pct">100%</span></div>
-          <div class="hud-bar-track">
-            <div id="hud-hull-fill" class="hud-bar-fill hull"></div>
-          </div>
+        <div class="hud-meter">
+          <div class="hud-meter-lbl"><span>HULL</span><span id="hud-hull-pct">100%</span></div>
+          <div class="hud-track"><i id="hud-hull-fill" class="fill-hull"></i></div>
         </div>
-        <div class="hud-weapons">
-          <div class="hud-weapon-row">
-            <span>GUN</span>
-            <span id="hud-ammo">1200</span>
-          </div>
-          <div class="hud-weapon-row">
-            <span>MSL</span>
-            <div id="hud-msl-pips" class="hud-pips"></div>
-          </div>
-          <div class="hud-weapon-row">
-            <span>FLR</span>
-            <span id="hud-flares">16</span>
-          </div>
+        <div class="hud-weapon-box">
+          <div><span>GUN</span><strong id="hud-ammo">1200</strong></div>
+          <div><span>MSL</span><span id="hud-msl-pips" class="pips"></span></div>
+          <div><span>MODE</span><strong id="hud-mode">ARCADE</strong></div>
         </div>
+        <canvas id="hud-radar" width="112" height="112" class="hud-radar" aria-label="Tactical Radar"></canvas>
       </div>
 
-      <!-- Bottom Status Line -->
+      <!-- Bottom Status Strip -->
       <div class="hud-bottom">
-        <div id="hud-mode-hint" class="hud-hint">
-          SPACE Cannon · F Missile · X Flares · SHIFT Afterburner · C Camera · TAB FX Lab
+        <div id="hud-hint" class="hud-hint">W/S Pitch · A/D Roll · SHIFT/CTRL Throttle · B Afterburner · G Gear · X Brake · SPACE Gun · F Missile · TAB Target · ESC Pause</div>
+        <div class="hud-bottom-right">
+          <span id="hud-biome-weather">COASTAL · SUNNY</span>
+          <strong id="hud-fps">-- FPS</strong>
         </div>
-        <div id="hud-fps" class="hud-fps">-- FPS</div>
       </div>
-
-      <!-- Collapsible FX Lab Panel -->
-      <aside id="fx-panel" class="fx-panel hidden" aria-label="Graphics and Shader Controls">
-        <div class="fx-panel-header">
-          <h2>FX LAB</h2>
-          <button id="btn-fx-close" class="fx-close" type="button" aria-label="Close FX Lab">×</button>
-        </div>
-
-        <div class="fx-group">
-          <label for="fx-time">Lighting</label>
-          <select id="fx-time">
-            <option value="golden" selected>Golden Storm</option>
-            <option value="sunset">Crimson Dusk</option>
-            <option value="noon">High Maritime</option>
-            <option value="night">Neon Harbor</option>
-          </select>
-        </div>
-
-        <div class="fx-group">
-          <label for="fx-quality">Quality</label>
-          <select id="fx-quality">
-            <option value="ultra">Ultra</option>
-            <option value="high" selected>High</option>
-            <option value="perf">Performance</option>
-          </select>
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-waves">Ocean Swell <span id="val-waves">1.0</span></label>
-          <input id="fx-waves" type="range" min="0.2" max="1.9" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-ssr">Water SSR <span id="val-ssr">1.0</span></label>
-          <input id="fx-ssr" type="range" min="0.0" max="1.5" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-clouds">Storm Clouds <span id="val-clouds">1.0</span></label>
-          <input id="fx-clouds" type="range" min="0.0" max="1.6" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-vapor">Mach Vapor <span id="val-vapor">1.0</span></label>
-          <input id="fx-vapor" type="range" min="0.0" max="2.0" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-godrays">God Rays <span id="val-godrays">1.0</span></label>
-          <input id="fx-godrays" type="range" min="0.0" max="2.0" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-slider-row">
-          <label for="fx-anamorphic">Anamorphic <span id="val-anamorphic">1.0</span></label>
-          <input id="fx-anamorphic" type="range" min="0.0" max="2.2" step="0.05" value="1.0" />
-        </div>
-
-        <div class="fx-toggles">
-          <label class="fx-check"><input id="fx-invert" type="checkbox" /> Invert Pitch</label>
-          <label class="fx-check"><input id="fx-autopilot" type="checkbox" /> Showcase Autopilot</label>
-          <label class="fx-check"><input id="fx-force-vapor" type="checkbox" /> Lock Mach Cone</label>
-        </div>
-
-        <div class="fx-presets">
-          <button type="button" class="fx-jump" data-jump="city">City &amp; SSR</button>
-          <button type="button" class="fx-jump" data-jump="canyon">Canyon &amp; Trees</button>
-          <button type="button" class="fx-jump" data-jump="clouds">Storm Clouds</button>
-          <button type="button" class="fx-jump" data-jump="jet">Hero Close-Up</button>
-        </div>
-      </aside>
     </div>
 
-    <!-- Kill / Notification Toast -->
+    <!-- Pause Overlay -->
+    <div id="pause-screen" class="overlay modal-overlay hidden">
+      <div class="modal-card">
+        <div class="kicker">FLIGHT PAUSED</div>
+        <h2>MISSION SUSPENDED</h2>
+        <div class="modal-actions">
+          <button id="btn-resume" type="button" class="nav-btn primary">RESUME</button>
+          <button id="btn-restart-mission" type="button" class="nav-btn">RESTART</button>
+          <button id="btn-pause-settings" type="button" class="nav-btn">SETTINGS</button>
+          <button id="btn-exit-menu" type="button" class="nav-btn">MAIN MENU</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mission Complete / Failed Overlay -->
+    <div id="result-screen" class="overlay modal-overlay hidden">
+      <div class="modal-card">
+        <div id="result-kicker" class="kicker">MISSION DEBRIEF</div>
+        <h2 id="result-title">MISSION COMPLETE</h2>
+        <p id="result-subtitle" class="result-sub"></p>
+        <div class="result-stats">
+          <div><span>SCORE</span><strong id="res-score">0</strong></div>
+          <div><span>TIME</span><strong id="res-time">00:00</strong></div>
+          <div><span>KILLS</span><strong id="res-kills">0</strong></div>
+          <div><span>BEST</span><strong id="res-best">0</strong></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-next-mission" type="button" class="nav-btn primary hidden">NEXT MISSION</button>
+          <button id="btn-retry-mission" type="button" class="nav-btn">RETRY</button>
+          <button id="btn-res-menu" type="button" class="nav-btn">MAIN MENU</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Notification Toast Feed -->
     <div id="toast-feed" class="toast-feed" aria-live="polite"></div>
-
-    <!-- Downed / Respawn Screen -->
-    <div id="gameover-screen" class="overlay gameover-screen hidden">
-      <div class="gameover-card">
-        <div class="title-kicker">AIRFRAME LOST</div>
-        <h2 id="gameover-title">SORTIE ENDED</h2>
-        <div class="gameover-stats">
-          <div><span>SCORE</span><strong id="go-score">0</strong></div>
-          <div><span>WAVE</span><strong id="go-wave">1</strong></div>
-          <div><span>KILLS</span><strong id="go-kills">0</strong></div>
-        </div>
-        <button id="btn-retry" class="btn-primary" type="button">RELAUNCH SORTIE</button>
-      </div>
-    </div>
 
     <script type="module" src="./src/main.js"></script>
   </body>

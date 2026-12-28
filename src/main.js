@@ -1,170 +1,158 @@
 import * as THREE from 'three';
-import { WORLD, TIME_PRESETS, QUALITY_PRESETS, getTerrainHeight } from './config.js';
-import { FlightAudio } from './audio.js';
+import { loadSettings, saveSettings } from './core/storage.js';
+import {
+  BIOMES,
+  WEATHER_PRESETS,
+  GRAPHICS_PRESETS,
+  setActiveBiome,
+  getActiveBiome,
+  getTerrainHeight,
+  WORLD_CONFIG
+} from './world/biomes.js';
+import { createBiomeTerrain } from './world/terrainMesh.js';
+import { createVegetationSystem } from './world/vegetation.js';
+import { createAirbase } from './world/airbase.js';
+import { createWeatherFX } from './world/weather.js';
 import { createSkySystem } from './sky.js';
-import { createTerrain } from './terrain.js';
-import { createProceduralForest } from './foliage.js';
 import { createProceduralCity } from './city.js';
 import { createOceanSystem } from './ocean.js';
 import { createFighterJet } from './jet.js';
+import { AIRCRAFT_CATALOG } from './aircraft/AircraftCatalog.js';
+import { createFlightPhysics } from './aircraft/FlightPhysics.js';
+import { createCameraManager } from './camera/CameraManager.js';
 import { createVaporCone } from './vapor.js';
 import { createVolumetricClouds } from './clouds.js';
 import { createParticleSystem } from './particles.js';
 import { createPostPipeline } from './postprocess.js';
 import { createCombatSystem } from './gameplay.js';
+import { AudioManager } from './audio/AudioManager.js';
+import { createInputManager } from './ui/controls.js';
+import {
+  TRAINING_MISSIONS,
+  CAMPAIGN_MISSIONS,
+  findMission,
+  createQuickMission,
+  createFreeFlightMission
+} from './missions/MissionManager.js';
 
-// ---------- Renderer & Scene ----------
-const canvas = document.getElementById('game-canvas');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: false,
-  powerPreference: 'high-performance',
-  preserveDrawingBuffer: false
-});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS.high.pixelRatioCap));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.NoToneMapping; // Handled in custom ACES HDR pass
-renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-renderer.autoClear = true;
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.8, 6500);
-
-// ---------- State ----------
-let currentTimeKey = 'golden';
-let currentQualityKey = 'high';
-let currentPreset = TIME_PRESETS[currentTimeKey];
-let currentQuality = QUALITY_PRESETS[currentQualityKey];
-
-const fxSettings = {
-  waves: 1.0,
-  ssr: 1.0,
-  clouds: 1.0,
-  vapor: 1.0,
-  godRays: 1.0,
-  anamorphic: 1.0,
-  invertPitch: false,
-  autopilot: false,
-  forceVapor: false,
-  presetTint: currentPreset.anamorphicTint
-};
-
-const CAM_MODES = ['CHASE', 'HERO', 'COCKPIT', 'ORBIT'];
-let camModeIdx = 0;
-
-// Game state: 'title' | 'play' | 'free' | 'gameover'
-let gameState = 'title';
-let score = 0;
-let kills = 0;
-let wave = 1;
+// ---------- Persistent Settings & Initial State ----------
+const settings = loadSettings();
+let selectedAircraftId = 'valkyrie';
+let selectedBiomeId = 'coastal';
+let selectedWeatherId = 'sunny_afternoon';
+let currentMission = null;
+let appState = 'loading'; // 'loading' | 'menu' | 'play' | 'paused' | 'result'
+let missionTime = 0;
+let missionScore = 0;
+let missionKills = 0;
 let hull = 100;
 let ammo = 1200;
 let missilesMax = 6;
 let missilesReady = 6;
-let missileReloadTimer = 0;
-let flares = 16;
-let flareTimer = 0;
-let cannonTimer = 0;
-let waveClearTimer = 0;
+let missileReload = 0;
+let cannonCooldown = 0;
+let selectedTargetIdx = 0;
 let crossedMach = false;
+let hitMarkerTimer = 0;
+let prevWarning = '';
+let activeCheckpoints = [];
+let checkpointMeshes = [];
 
-// Flight physics state
-const jetPos = new THREE.Vector3(48, 86, 265);
-const jetQuat = new THREE.Quaternion();
-const jetEuler = new THREE.Euler(0.03, 0.56, 0.08, 'YXZ'); // Facing NW toward city, bridge, bay & canyon!
-jetQuat.setFromEuler(jetEuler);
-let throttle = 0.78;
-let airspeed = 195; // m/s (Mach 1 ≈ 340 m/s scaled visually for punchy feel)
-let smoothedG = 1.0;
-let pitchRate = 0;
-let rollRate = 0;
-let yawRate = 0;
-let prevY = jetPos.y;
-const jetVel = new THREE.Vector3();
-const jetFwd = new THREE.Vector3(0, 0, -1);
+// ---------- Loading UI Helper ----------
+const elLoading = document.getElementById('loading-screen');
+const elLoadFill = document.getElementById('loading-fill');
+const elLoadText = document.getElementById('loading-text');
+const setLoad = (pct, msg) => {
+  elLoadFill.style.width = `${pct}%`;
+  elLoadText.textContent = msg;
+};
 
-// ---------- Lighting & Environment ----------
-const audio = new FlightAudio();
-const sky = createSkySystem(renderer, currentPreset);
+// ---------- Renderer & Scene ----------
+const canvas = document.getElementById('game-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.shadowMap.enabled = settings.effects.shadows && GRAPHICS_PRESETS[settings.quality].shadowMapSize > 0;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.8, 7200);
+const scene = new THREE.Scene();
+
+function updateRendererSize() {
+  const q = GRAPHICS_PRESETS[settings.quality] || GRAPHICS_PRESETS.medium;
+  const scale = Math.max(0.5, Math.min(1.0, settings.resolutionScale || 1.0));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatioCap) * scale);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+updateRendererSize();
+
+// ---------- Build Core Systems ----------
+setLoad(25, 'Synthesizing sky atmosphere & solar lighting...');
+let currentWeather = WEATHER_PRESETS[selectedWeatherId];
+let currentBiome = setActiveBiome(selectedBiomeId);
+let currentGraphics = GRAPHICS_PRESETS[settings.quality];
+
+const sky = createSkySystem(renderer, currentWeather);
 scene.add(sky.mesh);
-scene.environment = sky.buildEnvironment(currentPreset);
+scene.environment = sky.buildEnvironment(currentWeather);
 
-const sunLight = new THREE.DirectionalLight(
-  new THREE.Color(...currentPreset.sunColor),
-  currentPreset.sunIntensity
-);
-sunLight.position.set(...currentPreset.sunDir).multiplyScalar(800);
+const sunLight = new THREE.DirectionalLight(new THREE.Color(...currentWeather.sunColor), currentWeather.sunIntensity);
+sunLight.position.set(...currentWeather.sunDir).multiplyScalar(900);
+sunLight.castShadow = renderer.shadowMap.enabled;
+sunLight.shadow.mapSize.setScalar(Math.max(512, currentGraphics.shadowMapSize || 1024));
 scene.add(sunLight);
 
 const hemiLight = new THREE.HemisphereLight(
-  new THREE.Color(...currentPreset.hemiSky),
-  new THREE.Color(...currentPreset.hemiGround),
-  currentPreset.hemiIntensity
+  new THREE.Color(...currentWeather.hemiSky),
+  new THREE.Color(...currentWeather.hemiGround),
+  currentWeather.hemiIntensity
 );
 scene.add(hemiLight);
 
-// Slight warm bounce rim from sunlit ocean onto jet underside
-const rimLight = new THREE.DirectionalLight(0x6db6d8, 0.55);
-rimLight.position.set(-200, -150, 300);
-scene.add(rimLight);
+setLoad(45, 'Sculpting terrain, airbases & coastal metropolis...');
+const terrain = createBiomeTerrain(currentWeather, currentBiome);
+scene.add(terrain.group);
 
-// ---------- World Subsystems ----------
-const terrain = createTerrain(currentPreset);
-scene.add(terrain.mesh);
+const airbase = createAirbase(currentBiome);
+scene.add(airbase.group);
 
-const forest = createProceduralForest(currentPreset);
-scene.add(forest.group);
-
-const city = createProceduralCity(currentPreset);
+const city = createProceduralCity(currentWeather);
+city.group.visible = currentBiome.hasCity;
 scene.add(city.group);
 
-const ocean = createOceanSystem(currentPreset, currentQuality);
+setLoad(68, 'Generating botanical bark & foliage atlases...');
+const vegetation = createVegetationSystem(currentBiome, currentGraphics);
+scene.add(vegetation.group);
+
+const ocean = createOceanSystem(currentWeather, currentGraphics);
+ocean.mesh.visible = currentBiome.hasOcean;
 scene.add(ocean.mesh);
 
+setLoad(86, 'Assembling aircraft, flight physics & HDR pipeline...');
 const jet = createFighterJet();
+jet.applyLivery(AIRCRAFT_CATALOG[selectedAircraftId]);
 scene.add(jet.root);
 
-const vapor = createVaporCone(jet.root, currentPreset, currentQuality);
-const clouds = createVolumetricClouds(currentPreset, currentQuality);
+const physics = createFlightPhysics(AIRCRAFT_CATALOG[selectedAircraftId]);
+physics.setMode(settings.flightMode);
+
+const camMgr = createCameraManager(camera);
+camMgr.setBaseFov(settings.fov);
+
+const vapor = createVaporCone(jet.root, currentWeather, currentGraphics);
+const clouds = createVolumetricClouds(currentWeather, currentGraphics);
+const weatherFX = createWeatherFX(scene);
+weatherFX.setMode(currentWeather.precipitation);
+weatherFX.setEnabled(settings.effects.precipitation);
+
 const particles = createParticleSystem(scene);
-const post = createPostPipeline(renderer, currentPreset, currentQuality);
+const post = createPostPipeline(renderer, currentWeather, currentGraphics);
+const audio = new AudioManager(settings.volumes);
 
-// ---------- UI References ----------
-const elTitle = document.getElementById('title-screen');
-const elHud = document.getElementById('hud');
-const elGameOver = document.getElementById('gameover-screen');
-const elFxPanel = document.getElementById('fx-panel');
+// ---------- Toast Feed ----------
 const elToast = document.getElementById('toast-feed');
-const elTargetsLayer = document.getElementById('hud-targets-layer');
-
-const elWave = document.getElementById('hud-wave');
-const elTargets = document.getElementById('hud-targets');
-const elScore = document.getElementById('hud-score');
-const elCompass = document.getElementById('hud-compass-strip');
-const elHeading = document.getElementById('hud-heading-readout');
-const elHorizon = document.getElementById('hud-horizon');
-const elPitchLadder = document.getElementById('hud-pitch-ladder');
-const elSpeed = document.getElementById('hud-speed');
-const elMach = document.getElementById('hud-mach');
-const elThrPct = document.getElementById('hud-throttle-pct');
-const elThrFill = document.getElementById('hud-throttle-fill');
-const elAbTag = document.getElementById('hud-ab-tag');
-const elG = document.getElementById('hud-g');
-const elAoa = document.getElementById('hud-aoa');
-const elAlt = document.getElementById('hud-alt');
-const elVsi = document.getElementById('hud-vsi');
-const elHullPct = document.getElementById('hud-hull-pct');
-const elHullFill = document.getElementById('hud-hull-fill');
-const elAmmo = document.getElementById('hud-ammo');
-const elMslPips = document.getElementById('hud-msl-pips');
-const elFlares = document.getElementById('hud-flares');
-const elCamName = document.getElementById('hud-cam-name');
-const elFps = document.getElementById('hud-fps');
-const elMachBanner = document.getElementById('hud-mach-banner');
-const elLockBanner = document.getElementById('hud-lock-banner');
-const elWarnBanner = document.getElementById('hud-warning-banner');
-const elVignette = document.getElementById('hud-vignette');
-
 function showToast(msg) {
   const d = document.createElement('div');
   d.className = 'toast';
@@ -173,691 +161,787 @@ function showToast(msg) {
   setTimeout(() => d.remove(), 2250);
 }
 
-// Build static compass tape (3x wrap for seamless scrolling)
+const combat = createCombatSystem(scene, particles, audio, showToast);
+
+// ---------- Build Static HUD Elements ----------
+const elMenu = document.getElementById('main-menu');
+const elDrawer = document.getElementById('menu-drawer');
+const elHud = document.getElementById('hud');
+const elPause = document.getElementById('pause-screen');
+const elResult = document.getElementById('result-screen');
+const elTargetsLayer = document.getElementById('hud-targets-layer');
+const elCompass = document.getElementById('hud-compass-strip');
+const elPitchLadder = document.getElementById('hud-pitch-ladder');
+const elRadar = document.getElementById('hud-radar');
+const radarCtx = elRadar.getContext('2d');
+
 (function buildCompass() {
   const labels = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
   let html = '';
-  for (let rep = 0; rep < 3; rep++) {
+  for (let r = 0; r < 3; r++) {
     for (let deg = 0; deg < 360; deg += 15) {
-      const txt = labels[deg] || String(deg).padStart(3, '0');
-      const cls = labels[deg] ? 'compass-tick cardinal' : 'compass-tick';
-      html += `<span class="${cls}">${txt}</span>`;
+      html += `<span class="compass-tick${labels[deg] ? ' cardinal' : ''}">${labels[deg] || String(deg).padStart(3, '0')}</span>`;
     }
   }
   elCompass.innerHTML = html;
 })();
 
-// Build pitch ladder rungs
 (function buildPitchLadder() {
   let html = '';
   for (let p = -30; p <= 30; p += 10) {
     if (p === 0) continue;
-    const topPx = 110 - p * 3.2;
-    html += `<div class="pitch-rung" style="top:${topPx}px"><span>${p}</span><span>${p}</span></div>`;
+    html += `<div class="pitch-rung" style="top:${105 - p * 3.0}px"><span>${p}</span><span>${p}</span></div>`;
   }
   elPitchLadder.innerHTML = html;
 })();
 
-// Build missile pips
 function renderMissilePips() {
-  let html = '';
-  for (let i = 0; i < missilesMax; i++) {
-    html += `<span class="hud-pip${i < missilesReady ? ' ready' : ''}"></span>`;
-  }
-  elMslPips.innerHTML = html;
-}
-renderMissilePips();
-
-const combat = createCombatSystem(scene, particles, audio, showToast);
-combat.spawnWave(1);
-
-// ---------- Input Handling ----------
-const keys = {};
-let mouseSteerX = 0;
-let mouseSteerY = 0;
-let mouseDown = false;
-
-window.addEventListener('keydown', (e) => {
-  const code = e.code;
-  keys[code] = true;
-
-  if (code === 'Tab') {
-    e.preventDefault();
-    toggleFxPanel();
-  } else if (code === 'KeyC' && gameState !== 'title') {
-    cycleCamera();
-  } else if (code === 'KeyM') {
-    audio.unlock();
-    audio.setEnabled(!audio.enabled);
-    document.getElementById('btn-audio').classList.toggle('active', !audio.enabled);
-    showToast(audio.enabled ? 'AUDIO ON' : 'AUDIO MUTED');
-  } else if (code === 'KeyF' && (gameState === 'play' || gameState === 'free')) {
-    tryFireMissile();
-  } else if (code === 'KeyX' && (gameState === 'play' || gameState === 'free')) {
-    tryDeployFlares();
-  } else if (code === 'KeyG' && gameState !== 'title') {
-    const order = ['ultra', 'high', 'perf'];
-    const next = order[(order.indexOf(currentQualityKey) + 1) % order.length];
-    applyQuality(next);
-    document.getElementById('fx-quality').value = next;
-    showToast(`QUALITY: ${next.toUpperCase()}`);
-  } else if (code === 'KeyR' && (gameState === 'play' || gameState === 'free')) {
-    resetFlight();
-  } else if (code === 'Space' && gameState !== 'title') {
-    e.preventDefault();
-  }
-});
-
-window.addEventListener('keyup', (e) => {
-  keys[e.code] = false;
-});
-
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.button === 0 && (gameState === 'play' || gameState === 'free')) {
-    audio.unlock();
-    mouseDown = true;
-  }
-});
-
-window.addEventListener('pointerup', () => {
-  mouseDown = false;
-});
-
-window.addEventListener('pointermove', (e) => {
-  if (mouseDown) {
-    mouseSteerX = THREE.MathUtils.clamp((e.clientX / window.innerWidth) * 2 - 1, -1, 1);
-    mouseSteerY = THREE.MathUtils.clamp((e.clientY / window.innerHeight) * 2 - 1, -1, 1);
-  } else {
-    mouseSteerX *= 0.6;
-    mouseSteerY *= 0.6;
-  }
-});
-
-// ---------- Presets & Camera Jumps ----------
-function applyTimePreset(key) {
-  currentTimeKey = key;
-  currentPreset = TIME_PRESETS[key];
-  fxSettings.presetTint = currentPreset.anamorphicTint;
-
-  scene.environment = sky.buildEnvironment(currentPreset);
-  sunLight.color.setRGB(...currentPreset.sunColor);
-  sunLight.intensity = currentPreset.sunIntensity;
-  sunLight.position.set(...currentPreset.sunDir).multiplyScalar(800);
-  hemiLight.color.setRGB(...currentPreset.hemiSky);
-  hemiLight.groundColor.setRGB(...currentPreset.hemiGround);
-  hemiLight.intensity = currentPreset.hemiIntensity;
-
-  terrain.applyPreset(currentPreset);
-  forest.applyPreset(currentPreset);
-  city.applyPreset(currentPreset);
-  ocean.applyPreset(currentPreset);
-  vapor.applyPreset(currentPreset);
-  clouds.applyPreset(currentPreset);
-  post.applyPreset(currentPreset);
+  const wrap = document.getElementById('hud-msl-pips');
+  wrap.innerHTML = Array.from({ length: missilesMax }, (_, i) => `<span class="pip${i < missilesReady ? ' ready' : ''}"></span>`).join('');
 }
 
-function applyQuality(key) {
-  currentQualityKey = key;
-  currentQuality = QUALITY_PRESETS[key];
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, currentQuality.pixelRatioCap));
-  ocean.setQuality(currentQuality);
-  vapor.setQuality(currentQuality);
-  clouds.setQuality(currentQuality);
-  post.setQuality(currentQuality);
+// ---------- Biome / Weather / Graphics Switchers ----------
+function applyWeather(weatherId) {
+  selectedWeatherId = weatherId;
+  currentWeather = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.sunny_afternoon;
+  scene.environment = sky.buildEnvironment(currentWeather);
+  sunLight.color.setRGB(...currentWeather.sunColor);
+  sunLight.intensity = currentWeather.sunIntensity;
+  sunLight.position.set(...currentWeather.sunDir).multiplyScalar(900);
+  hemiLight.color.setRGB(...currentWeather.hemiSky);
+  hemiLight.groundColor.setRGB(...currentWeather.hemiGround);
+  hemiLight.intensity = currentWeather.hemiIntensity;
+
+  terrain.applyWeather(currentWeather);
+  city.applyPreset(currentWeather);
+  ocean.applyPreset(currentWeather);
+  ocean.uniforms.uWaveScale.value = currentWeather.waveScale;
+  vapor.applyPreset(currentWeather);
+  clouds.applyPreset(currentWeather);
+  clouds.uniforms.uCloudDensity.value = currentWeather.cloudDensity;
+  post.applyPreset(currentWeather);
+  weatherFX.setMode(currentWeather.precipitation);
+  document.getElementById('hud-biome-weather').textContent = `${currentBiome.name.toUpperCase()} · ${currentWeather.name.toUpperCase()}`;
 }
 
-function cycleCamera() {
-  camModeIdx = (camModeIdx + 1) % CAM_MODES.length;
-  elCamName.textContent = CAM_MODES[camModeIdx];
-  showToast(`CAM: ${CAM_MODES[camModeIdx]}`);
+function applyBiome(biomeId) {
+  selectedBiomeId = biomeId;
+  currentBiome = setActiveBiome(biomeId);
+  terrain.rebuildBiome(currentBiome);
+  airbase.setBiome(currentBiome);
+  city.group.visible = currentBiome.hasCity;
+  ocean.mesh.visible = currentBiome.hasOcean;
+  vegetation.rebuild(currentBiome, currentGraphics.treeRatio);
+  document.getElementById('hud-biome-weather').textContent = `${currentBiome.name.toUpperCase()} · ${currentWeather.name.toUpperCase()}`;
 }
 
-function toggleFxPanel(force) {
-  const show = force !== undefined ? force : elFxPanel.classList.contains('hidden');
-  elFxPanel.classList.toggle('hidden', !show);
-  document.getElementById('btn-fx').classList.toggle('active', show);
+function applyGraphics() {
+  currentGraphics = GRAPHICS_PRESETS[settings.quality] || GRAPHICS_PRESETS.medium;
+  updateRendererSize();
+  renderer.shadowMap.enabled = settings.effects.shadows && currentGraphics.shadowMapSize > 0;
+  sunLight.castShadow = renderer.shadowMap.enabled;
+  ocean.setQuality(currentGraphics);
+  vapor.setQuality(currentGraphics);
+  clouds.setQuality(currentGraphics);
+  post.setQuality(currentGraphics);
+  vegetation.rebuild(currentBiome, currentGraphics.treeRatio);
+  weatherFX.setEnabled(settings.effects.precipitation);
+  saveSettings(settings);
 }
 
-function jumpToShowcase(tag) {
-  fxSettings.autopilot = true;
-  document.getElementById('fx-autopilot').checked = true;
-  if (tag === 'city') {
-    jetPos.set(58, 66, 178);
-    jetQuat.setFromEuler(new THREE.Euler(0.02, 0.96, 0.08, 'YXZ'));
-    camModeIdx = 0;
-    showToast('CITY INTERIOR MAPPING & SSR');
-  } else if (tag === 'canyon') {
-    jetPos.set(255, 132, -60);
-    jetQuat.setFromEuler(new THREE.Euler(-0.02, -0.52, -0.08, 'YXZ'));
-    camModeIdx = 0;
-    showToast('RIDGED CANYON & FOREST');
-  } else if (tag === 'clouds') {
-    jetPos.set(130, 345, 220);
-    jetQuat.setFromEuler(new THREE.Euler(0.02, 0.35, 0.08, 'YXZ'));
-    camModeIdx = 0;
-    showToast('VOLUMETRIC 3D STORM CLOUDS');
-  } else if (tag === 'jet') {
-    jetPos.set(26, 108, 195);
-    jetQuat.setFromEuler(new THREE.Euler(0.02, 0.62, 0.16, 'YXZ'));
-    camModeIdx = 1;
-    throttle = 0.96;
-    airspeed = 315;
-    showToast('HERO PBR & MACH CONE');
-  }
-  elCamName.textContent = CAM_MODES[camModeIdx];
+// ---------- Checkpoints (3D glowing rings for Navigation / Landing) ----------
+const ringGeo = new THREE.TorusGeometry(42, 1.8, 10, 32);
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc048, transparent: true, opacity: 0.85 });
+
+function clearCheckpoints() {
+  checkpointMeshes.forEach((m) => scene.remove(m));
+  checkpointMeshes = [];
+  activeCheckpoints = [];
 }
 
-function resetFlight(fullRestart = false) {
-  jetPos.set(48, 86, 265);
-  jetQuat.setFromEuler(new THREE.Euler(0.03, 0.56, 0.04, 'YXZ'));
-  throttle = 0.78;
-  airspeed = 210;
-  pitchRate = rollRate = yawRate = 0;
-  hull = 100;
-  ammo = 1200;
-  missilesReady = missilesMax;
-  flares = 16;
-  crossedMach = false;
-  renderMissilePips();
-
-  if (fullRestart) {
-    score = 0;
-    kills = 0;
-    wave = 1;
-    combat.clearAll();
-    combat.spawnWave(1);
-  }
-}
-
-function startMode(mode) {
-  audio.unlock();
-  gameState = mode;
-  elTitle.classList.add('hidden');
-  elGameOver.classList.add('hidden');
-  elHud.classList.remove('hidden');
-  resetFlight(true);
-  if (mode === 'free') {
-    combat.clearAll();
-    showToast('FREE FLIGHT ACTIVE');
-  } else {
-    showToast('SORTIE LAUNCHED — ENGAGE HOSTILES');
-  }
-}
-
-function tryFireMissile() {
-  if (missilesReady <= 0) {
-    showToast('MISSILES RELOADING');
-    return;
-  }
-  const target = combat.findBestLockTarget(jetPos, jetFwd);
-  combat.fireMissile(jetPos, jetQuat, jetVel, target);
-  missilesReady--;
-  renderMissilePips();
-}
-
-function tryDeployFlares() {
-  if (flares <= 0) return;
-  flares--;
-  flareTimer = 2.6;
-  audio.playFlare();
-  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(jetQuat);
-  for (let i = 0; i < 6; i++) {
-    const side = i % 2 === 0 ? 1 : -1;
-    const fVel = jetVel.clone()
-      .multiplyScalar(0.35)
-      .addScaledVector(right, side * (18 + Math.random() * 14));
-    fVel.y -= 10 + Math.random() * 8;
-    particles.spawnFlare(jetPos.x, jetPos.y - 1.2, jetPos.z, fVel.x, fVel.y, fVel.z);
-  }
-  showToast('FLARES DEPLOYED');
-}
-
-// ---------- Wire UI Events ----------
-document.getElementById('btn-launch').addEventListener('click', () => startMode('play'));
-document.getElementById('btn-showcase').addEventListener('click', () => startMode('free'));
-document.getElementById('btn-retry').addEventListener('click', () => startMode('play'));
-document.getElementById('btn-cam').addEventListener('click', cycleCamera);
-document.getElementById('btn-fx').addEventListener('click', () => toggleFxPanel());
-document.getElementById('btn-fx-close').addEventListener('click', () => toggleFxPanel(false));
-document.getElementById('btn-audio').addEventListener('click', () => {
-  audio.unlock();
-  audio.setEnabled(!audio.enabled);
-  document.getElementById('btn-audio').classList.toggle('active', !audio.enabled);
-});
-
-document.getElementById('fx-time').addEventListener('change', (e) => applyTimePreset(e.target.value));
-document.getElementById('fx-quality').addEventListener('change', (e) => applyQuality(e.target.value));
-
-const bindSlider = (id, valId, key, onChange) => {
-  const inp = document.getElementById(id);
-  const out = document.getElementById(valId);
-  inp.addEventListener('input', () => {
-    const v = parseFloat(inp.value);
-    fxSettings[key] = v;
-    out.textContent = v.toFixed(2).replace(/0$/, '');
-    if (onChange) onChange(v);
+function spawnCheckpoints(list) {
+  clearCheckpoints();
+  activeCheckpoints = (list || []).map((c) => ({ ...c, done: false }));
+  activeCheckpoints.forEach((c) => {
+    const m = new THREE.Mesh(ringGeo, ringMat.clone());
+    m.scale.setScalar((c.r || 42) / 42);
+    m.position.set(c.x, c.y, c.z);
+    scene.add(m);
+    checkpointMeshes.push(m);
   });
-};
+}
 
-bindSlider('fx-waves', 'val-waves', 'waves', (v) => (ocean.uniforms.uWaveScale.value = v));
-bindSlider('fx-ssr', 'val-ssr', 'ssr', (v) => (ocean.uniforms.uSSRStrength.value = v));
-bindSlider('fx-clouds', 'val-clouds', 'clouds', (v) => (clouds.uniforms.uCloudDensity.value = v));
-bindSlider('fx-vapor', 'val-vapor', 'vapor');
-bindSlider('fx-godrays', 'val-godrays', 'godRays');
-bindSlider('fx-anamorphic', 'val-anamorphic', 'anamorphic');
+// ---------- Mission Launch / Pause / Result ----------
+function launchMission(mission) {
+  audio.unlock();
+  currentMission = mission;
+  appState = 'play';
+  missionTime = 0;
+  missionScore = 0;
+  missionKills = 0;
+  crossedMach = false;
+  prevWarning = '';
+  selectedTargetIdx = 0;
 
-document.getElementById('fx-invert').addEventListener('change', (e) => (fxSettings.invertPitch = e.target.checked));
-document.getElementById('fx-autopilot').addEventListener('change', (e) => (fxSettings.autopilot = e.target.checked));
-document.getElementById('fx-force-vapor').addEventListener('change', (e) => (fxSettings.forceVapor = e.target.checked));
+  const spec = AIRCRAFT_CATALOG[selectedAircraftId];
+  jet.applyLivery(spec);
+  physics.setAircraft(spec);
+  physics.setMode(settings.flightMode);
 
-document.querySelectorAll('.fx-jump').forEach((btn) => {
-  btn.addEventListener('click', () => jumpToShowcase(btn.dataset.jump));
+  hull = 100;
+  ammo = spec.stats.ammo;
+  missilesMax = spec.stats.missiles;
+  missilesReady = missilesMax;
+  renderMissilePips();
+
+  applyBiome(mission.biome || selectedBiomeId);
+  applyWeather(mission.weather || selectedWeatherId);
+
+  const rw = airbase.getRunwayInfo();
+  if (mission.startMode === 'runway') {
+    physics.placeOnRunway(rw);
+    audio.playStartup();
+  } else {
+    const sp = mission.spawn || { x: 0, y: 155, z: 360, heading: 0, speed: 155 };
+    physics.placeAirborne(sp.x, sp.y, sp.z, sp.heading, sp.speed);
+  }
+  camMgr.resetSnap(physics.pos, physics.fwd);
+
+  spawnCheckpoints(mission.checkpoints);
+  combat.spawnMissionTargets({
+    fighterCount: mission.targetEnemies || 0,
+    radarCount: mission.targetRadars || 0,
+    difficulty: settings.difficulty
+  });
+
+  elMenu.classList.add('hidden');
+  elPause.classList.add('hidden');
+  elResult.classList.add('hidden');
+  elHud.classList.remove('hidden');
+
+  document.getElementById('hud-mission-title').textContent = mission.title.toUpperCase();
+  document.getElementById('hud-objective').textContent = mission.objective;
+  document.getElementById('hud-mode').textContent = settings.flightMode.toUpperCase();
+
+  const tut = document.getElementById('hud-tutorial-card');
+  if (mission.hints && mission.hints.length) {
+    tut.textContent = mission.hints[0];
+    tut.classList.remove('hidden');
+  } else {
+    tut.classList.add('hidden');
+  }
+
+  audio.setPaused(false);
+  input.clearKeys();
+  showToast(mission.title.toUpperCase());
+}
+
+function endMission(success, subtitle) {
+  appState = 'result';
+  input.clearKeys();
+  audio.setPaused(true);
+  if (success) audio.playVictory();
+
+  if (missionScore > settings.bestScore) {
+    settings.bestScore = missionScore;
+    saveSettings(settings);
+  }
+
+  elHud.classList.add('hidden');
+  elResult.classList.remove('hidden');
+  document.getElementById('result-kicker').textContent = success ? 'MISSION ACCOMPLISHED' : 'AIRFRAME LOST';
+  document.getElementById('result-title').textContent = success ? 'MISSION COMPLETE' : 'MISSION FAILED';
+  document.getElementById('result-subtitle').textContent = subtitle;
+  document.getElementById('res-score').textContent = String(missionScore);
+  const mins = String(Math.floor(missionTime / 60)).padStart(2, '0');
+  const secs = String(Math.floor(missionTime % 60)).padStart(2, '0');
+  document.getElementById('res-time').textContent = `${mins}:${secs}`;
+  document.getElementById('res-kills').textContent = String(missionKills);
+  document.getElementById('res-best').textContent = String(settings.bestScore);
+
+  const nextBtn = document.getElementById('btn-next-mission');
+  const nextM = success && currentMission?.nextId ? findMission(currentMission.nextId) : null;
+  nextBtn.classList.toggle('hidden', !nextM);
+  nextBtn.onclick = () => nextM && launchMission(nextM);
+}
+
+function togglePause(force) {
+  if (appState !== 'play' && appState !== 'paused') return;
+  const pause = force !== undefined ? force : appState === 'play';
+  appState = pause ? 'paused' : 'play';
+  audio.setPaused(pause);
+  elPause.classList.toggle('hidden', !pause);
+  if (pause) input.clearKeys();
+}
+
+function returnToMenu() {
+  appState = 'menu';
+  audio.setPaused(false);
+  elHud.classList.add('hidden');
+  elPause.classList.add('hidden');
+  elResult.classList.add('hidden');
+  elMenu.classList.remove('hidden');
+  elDrawer.classList.add('hidden');
+  combat.clearAll();
+  clearCheckpoints();
+  // Showcase scenic jet position over harbor/biome
+  physics.placeAirborne(32, 92, 235, 0.56, 175);
+}
+
+// ---------- Input Wiring ----------
+const input = createInputManager(settings, canvas, {
+  onPause: () => togglePause(),
+  onCamera: () => {
+    if (appState !== 'play') return;
+    const name = camMgr.cycle();
+    document.getElementById('hud-cam-name').textContent = name;
+    showToast(`CAM: ${name}`);
+  },
+  onSwitchTarget: () => {
+    if (appState !== 'play' || combat.enemies.length === 0) return;
+    selectedTargetIdx = (selectedTargetIdx + 1) % combat.enemies.length;
+    showToast(`TARGET: ${combat.enemies[selectedTargetIdx].id}`);
+  },
+  onFireMissile: () => {
+    if (appState !== 'play') return;
+    if (missilesReady <= 0) {
+      showToast('NO MISSILES READY');
+      return;
+    }
+    const tgt = combat.enemies[selectedTargetIdx] || combat.enemies[0] || null;
+    combat.fireMissile(physics.pos, physics.quat, physics.vel, tgt);
+    missilesReady--;
+    renderMissilePips();
+  },
+  onGear: () => {
+    if (appState !== 'play') return;
+    const down = physics.toggleGear();
+    audio.playGearToggle();
+    showToast(down ? 'LANDING GEAR DOWN' : 'LANDING GEAR RETRACTED');
+  },
+  onAirbrake: () => {
+    if (appState !== 'play') return;
+    const brk = physics.toggleAirbrake();
+    showToast(brk ? 'AIRBRAKE DEPLOYED' : 'AIRBRAKE STOWED');
+  },
+  onAfterburner: () => {
+    if (appState !== 'play') return;
+    const st = physics.getState();
+    physics.setAfterburner(!st.afterburner);
+    showToast(!st.afterburner && st.throttle > 0.68 ? 'AFTERBURNER ENGAGED' : 'AFTERBURNER OFF');
+  },
+  onMuteToggle: () => {
+    audio.setMuted(!audio.muted);
+    showToast(audio.muted ? 'AUDIO MUTED' : 'AUDIO ON');
+  },
+  onMouseLook: (dx, dy) => {
+    if (appState === 'play') camMgr.addFreeLook(dx, dy);
+  },
+  onGamepadChange: (name) => showToast(`GAMEPAD CONNECTED: ${name.slice(0, 22)}`)
 });
+
+// ---------- Main Menu Panels ----------
+function openDrawer(panel) {
+  elDrawer.classList.remove('hidden');
+  document.querySelectorAll('.menu-nav .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.panel === panel));
+
+  if (panel === 'campaign') {
+    elDrawer.innerHTML = `<h3>Campaign Missions</h3><div class="drawer-grid">${CAMPAIGN_MISSIONS.map(
+      (m) => `<div class="card-item" data-launch="${m.id}"><strong>${m.title}</strong><p>${m.objective}</p><span class="card-meta">${BIOMES[m.biome].name} · ${WEATHER_PRESETS[m.weather].name}</span></div>`
+    ).join('')}</div>`;
+    elDrawer.querySelectorAll('[data-launch]').forEach((el) => {
+      el.onclick = () => launchMission(findMission(el.dataset.launch));
+    });
+  } else if (panel === 'training') {
+    elDrawer.innerHTML = `<h3>Guided Training (5 Missions)</h3><div class="drawer-grid">${TRAINING_MISSIONS.map(
+      (m) => `<div class="card-item" data-launch="${m.id}"><strong>${m.title}</strong><p>${m.objective}</p><span class="card-meta">${BIOMES[m.biome].name}</span></div>`
+    ).join('')}</div>`;
+    elDrawer.querySelectorAll('[data-launch]').forEach((el) => {
+      el.onclick = () => launchMission(findMission(el.dataset.launch));
+    });
+  } else if (panel === 'quick' || panel === 'free') {
+    const isQuick = panel === 'quick';
+    elDrawer.innerHTML = `
+      <h3>${isQuick ? 'Quick Combat Mission' : 'Free Flight Setup'}</h3>
+      <div class="form-row"><label>Location</label><select id="sel-biome">${Object.values(BIOMES).map((b) => `<option value="${b.id}"${b.id === selectedBiomeId ? ' selected' : ''}>${b.name}</option>`).join('')}</select></div>
+      <div class="form-row"><label>Weather</label><select id="sel-weather">${Object.entries(WEATHER_PRESETS).map(([k, v]) => `<option value="${k}"${k === selectedWeatherId ? ' selected' : ''}>${v.name}</option>`).join('')}</select></div>
+      <div class="form-row"><label>Flight Mode</label><select id="sel-fmode"><option value="arcade"${settings.flightMode === 'arcade' ? ' selected' : ''}>Arcade (Assisted)</option><option value="sim"${settings.flightMode === 'sim' ? ' selected' : ''}>Simulation (Realistic)</option></select></div>
+      ${isQuick ? `<div class="form-row"><label>AI Difficulty</label><select id="sel-diff"><option value="easy"${settings.difficulty === 'easy' ? ' selected' : ''}>Easy</option><option value="normal"${settings.difficulty === 'normal' ? ' selected' : ''}>Normal</option><option value="hard"${settings.difficulty === 'hard' ? ' selected' : ''}>Hard</option></select></div>` : ''}
+      <button id="btn-start-custom" type="button" class="nav-btn primary">${isQuick ? 'LAUNCH INTERCEPT' : 'START ON RUNWAY'}</button>
+    `;
+    elDrawer.querySelector('#sel-biome').onchange = (e) => applyBiome(e.target.value);
+    elDrawer.querySelector('#sel-weather').onchange = (e) => applyWeather(e.target.value);
+    elDrawer.querySelector('#sel-fmode').onchange = (e) => { settings.flightMode = e.target.value; saveSettings(settings); };
+    if (isQuick) elDrawer.querySelector('#sel-diff').onchange = (e) => { settings.difficulty = e.target.value; saveSettings(settings); };
+    elDrawer.querySelector('#btn-start-custom').onclick = () => {
+      launchMission(isQuick ? createQuickMission(selectedBiomeId, selectedWeatherId, settings.difficulty) : createFreeFlightMission(selectedBiomeId, selectedWeatherId));
+    };
+  } else if (panel === 'aircraft') {
+    elDrawer.innerHTML = `<h3>Aircraft Selection</h3><div class="drawer-grid">${Object.values(AIRCRAFT_CATALOG).map(
+      (a) => `<div class="card-item${a.id === selectedAircraftId ? ' selected' : ''}" data-jet="${a.id}"><strong>${a.name}</strong><span class="card-meta">${a.role}</span><p>${a.description}</p><span class="card-meta">SPD ${a.stats.speed} · AGI ${a.stats.agility} · ARM ${a.stats.armor} · MSL ${a.stats.missiles}</span></div>`
+    ).join('')}</div>`;
+    elDrawer.querySelectorAll('[data-jet]').forEach((el) => {
+      el.onclick = () => {
+        selectedAircraftId = el.dataset.jet;
+        jet.applyLivery(AIRCRAFT_CATALOG[selectedAircraftId]);
+        openDrawer('aircraft');
+      };
+    });
+  } else if (panel === 'settings') {
+    elDrawer.innerHTML = `
+      <h3>Graphics, Audio &amp; Gameplay Settings</h3>
+      <div class="form-row"><label>Graphics Preset</label><select id="set-qual"><option value="low"${settings.quality === 'low' ? ' selected' : ''}>LOW (Fast Laptops)</option><option value="medium"${settings.quality === 'medium' ? ' selected' : ''}>MEDIUM (Balanced)</option><option value="ultra"${settings.quality === 'ultra' ? ' selected' : ''}>ULTRA (High-End GPU)</option></select></div>
+      <div class="form-row"><label>Resolution Scale <span id="lbl-res">${Math.round(settings.resolutionScale * 100)}%</span></label><input id="set-res" type="range" min="0.5" max="1.0" step="0.05" value="${settings.resolutionScale}" /></div>
+      <div class="form-row"><label>Field of View <span id="lbl-fov">${settings.fov}°</span></label><input id="set-fov" type="range" min="50" max="85" step="1" value="${settings.fov}" /></div>
+      <div class="chk-grid">
+        <label><input id="ef-clouds" type="checkbox"${settings.effects.clouds ? ' checked' : ''} /> Volumetric Clouds</label>
+        <label><input id="ef-ssr" type="checkbox"${settings.effects.ssr ? ' checked' : ''} /> Water SSR</label>
+        <label><input id="ef-rays" type="checkbox"${settings.effects.godRays ? ' checked' : ''} /> God Rays</label>
+        <label><input id="ef-ana" type="checkbox"${settings.effects.anamorphic ? ' checked' : ''} /> Anamorphic Streaks</label>
+        <label><input id="ef-prec" type="checkbox"${settings.effects.precipitation ? ' checked' : ''} /> Rain / Snow</label>
+        <label><input id="ef-shd" type="checkbox"${settings.effects.shadows ? ' checked' : ''} /> Shadows</label>
+      </div>
+      <h3>Audio Mixer</h3>
+      ${['master', 'engine', 'effects', 'music', 'voice'].map((ch) => `<div class="form-row"><label>${ch.toUpperCase()}</label><input class="vol-slider" data-ch="${ch}" type="range" min="0" max="1" step="0.05" value="${settings.volumes[ch]}" /></div>`).join('')}
+    `;
+    elDrawer.querySelector('#set-qual').onchange = (e) => { settings.quality = e.target.value; applyGraphics(); };
+    elDrawer.querySelector('#set-res').oninput = (e) => {
+      settings.resolutionScale = parseFloat(e.target.value);
+      elDrawer.querySelector('#lbl-res').textContent = `${Math.round(settings.resolutionScale * 100)}%`;
+      updateRendererSize();
+      post.resize(window.innerWidth, window.innerHeight);
+      saveSettings(settings);
+    };
+    elDrawer.querySelector('#set-fov').oninput = (e) => {
+      settings.fov = parseInt(e.target.value, 10);
+      elDrawer.querySelector('#lbl-fov').textContent = `${settings.fov}°`;
+      camMgr.setBaseFov(settings.fov);
+      saveSettings(settings);
+    };
+    const bindEf = (id, key) => {
+      elDrawer.querySelector(id).onchange = (e) => {
+        settings.effects[key] = e.target.checked;
+        applyGraphics();
+      };
+    };
+    bindEf('#ef-clouds', 'clouds');
+    bindEf('#ef-ssr', 'ssr');
+    bindEf('#ef-rays', 'godRays');
+    bindEf('#ef-ana', 'anamorphic');
+    bindEf('#ef-prec', 'precipitation');
+    bindEf('#ef-shd', 'shadows');
+    elDrawer.querySelectorAll('.vol-slider').forEach((s) => {
+      s.oninput = (e) => {
+        const v = parseFloat(e.target.value);
+        settings.volumes[s.dataset.ch] = v;
+        audio.setVolume(s.dataset.ch, v);
+        saveSettings(settings);
+      };
+    });
+  } else if (panel === 'controls') {
+    const names = {
+      pitchDown: 'Pitch Down', pitchUp: 'Pitch Up', rollLeft: 'Roll Left', rollRight: 'Roll Right',
+      yawLeft: 'Yaw Left', yawRight: 'Yaw Right', throttleUp: 'Throttle Up', throttleDown: 'Throttle Down',
+      afterburner: 'Afterburner', fireCannon: 'Fire Cannon', fireMissile: 'Launch Missile',
+      switchTarget: 'Switch Target', landingGear: 'Landing Gear', airbrake: 'Airbrake', camera: 'Change Camera', pause: 'Pause'
+    };
+    elDrawer.innerHTML = `
+      <h3>Controls &amp; Gamepad</h3>
+      <div class="form-row"><label>Invert Pitch</label><input id="ctrl-inv" type="checkbox"${settings.invertPitch ? ' checked' : ''} /></div>
+      <div class="form-row"><label>Sensitivity</label><input id="ctrl-sens" type="range" min="0.5" max="1.6" step="0.05" value="${settings.sensitivity}" /></div>
+      <div class="form-row"><label>Gamepad</label><span class="card-meta">${input.getGamepadName() || 'Connect USB/BT controller'}</span></div>
+      ${Object.entries(names).map(([k, lbl]) => `<div class="bind-row"><span>${lbl}</span><button type="button" class="bind-btn" data-bind="${k}">${settings.keybinds[k]}</button></div>`).join('')}
+    `;
+    elDrawer.querySelector('#ctrl-inv').onchange = (e) => { settings.invertPitch = e.target.checked; saveSettings(settings); };
+    elDrawer.querySelector('#ctrl-sens').oninput = (e) => { settings.sensitivity = parseFloat(e.target.value); saveSettings(settings); };
+    elDrawer.querySelectorAll('[data-bind]').forEach((btn) => {
+      btn.onclick = () => {
+        btn.textContent = 'PRESS KEY...';
+        input.startRebind(btn.dataset.bind, (action, code) => {
+          btn.textContent = code;
+          saveSettings(settings);
+        });
+      };
+    });
+  } else if (panel === 'credits') {
+    elDrawer.innerHTML = `
+      <h3>Credits &amp; Technical Transparency</h3>
+      <p style="font-size:12px;line-height:1.6;color:rgba(230,240,248,0.85);">
+        <strong>VX-99 Valkyrie</strong> — Built with Three.js &amp; WebGL2.<br/><br/>
+        <strong>Procedural Assets Notice:</strong> Because external third-party GLB/texture CDNs are not bundled in this offline build, all 10 botanical vegetation species (alpha-cutout pine, spruce, fir, cedar, oak, birch, palm, shrub, sapling, deadwood), PBR aircraft textures, interior-mapped skyscraper facades, terrain shaders, and Web Audio sound effects are synthesized procedurally at runtime with zero copyright restrictions.<br/><br/>
+        <strong>Flight Physics &amp; Rendering:</strong> Aerodynamic lift/drag/AoA/stall model, 8-state AI, 30-wave Gerstner ocean + SSR, volumetric clouds, ray-marched Mach vapor cone, god rays, and anamorphic ACES post-processing.
+      </p>
+    `;
+  }
+}
+
+document.querySelectorAll('[data-panel]').forEach((b) => {
+  b.onclick = () => openDrawer(b.dataset.panel);
+});
+document.querySelector('[data-menu-action="start"]').onclick = () => launchMission(CAMPAIGN_MISSIONS[0]);
+document.getElementById('btn-cam').onclick = () => {
+  const n = camMgr.cycle();
+  document.getElementById('hud-cam-name').textContent = n;
+};
+document.getElementById('btn-pause').onclick = () => togglePause(true);
+document.getElementById('btn-resume').onclick = () => togglePause(false);
+document.getElementById('btn-restart-mission').onclick = () => currentMission && launchMission(currentMission);
+document.getElementById('btn-pause-settings').onclick = () => {
+  togglePause(false);
+  returnToMenu();
+  openDrawer('settings');
+};
+document.getElementById('btn-exit-menu').onclick = returnToMenu;
+document.getElementById('btn-retry-mission').onclick = () => currentMission && launchMission(currentMission);
+document.getElementById('btn-res-menu').onclick = returnToMenu;
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  updateRendererSize();
   post.resize(window.innerWidth, window.innerHeight);
 });
 
-// ---------- HUD Target Projection Pool ----------
-const targetBoxEls = [];
+// ---------- HUD Target Projection & Radar ----------
+const targetEls = [];
 const tmpProj = new THREE.Vector3();
-function updateTargetMarkers(lockedTarget) {
-  const list = gameState === 'play' ? combat.enemies : [];
-  while (targetBoxEls.length < list.length) {
+function updateTargetMarkers(selectedEnemy) {
+  const list = appState === 'play' ? combat.enemies : [];
+  while (targetEls.length < list.length) {
     const d = document.createElement('div');
     d.className = 'target-box';
     d.innerHTML = `<span class="t-tag"></span><span class="t-dist"></span><div class="t-hp"><i></i></div>`;
     elTargetsLayer.appendChild(d);
-    targetBoxEls.push(d);
+    targetEls.push(d);
   }
   const w = window.innerWidth;
   const h = window.innerHeight;
-  for (let i = 0; i < targetBoxEls.length; i++) {
-    const el = targetBoxEls[i];
-    if (i >= list.length) {
-      el.style.display = 'none';
-      continue;
-    }
+  for (let i = 0; i < targetEls.length; i++) {
+    const el = targetEls[i];
+    if (i >= list.length) { el.style.display = 'none'; continue; }
     const e = list[i];
     tmpProj.copy(e.pos).project(camera);
-    if (tmpProj.z > 1.0 || tmpProj.z < -1.0) {
-      el.style.display = 'none';
-      continue;
-    }
+    if (tmpProj.z > 1 || tmpProj.z < -1) { el.style.display = 'none'; continue; }
     const sx = (tmpProj.x * 0.5 + 0.5) * w;
     const sy = (-tmpProj.y * 0.5 + 0.5) * h;
-    if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
-      el.style.display = 'none';
-      continue;
-    }
+    if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) { el.style.display = 'none'; continue; }
     el.style.display = 'block';
     el.style.left = `${sx.toFixed(1)}px`;
     el.style.top = `${sy.toFixed(1)}px`;
-    el.classList.toggle('locked', e === lockedTarget);
-    el.querySelector('.t-tag').textContent = e.kind;
-    el.querySelector('.t-dist').textContent = `${Math.round(e.pos.distanceTo(jetPos))}m`;
-    el.querySelector('.t-hp > i').style.width = `${Math.max(0, (e.hp / e.maxHp) * 100)}%`;
+    el.classList.toggle('locked', e === selectedEnemy);
+    el.querySelector('.t-tag').textContent = e.aiState && e.aiState !== 'STATIC' ? `${e.id} ${e.aiState}` : e.id;
+    el.querySelector('.t-dist').textContent = `${Math.round(e.pos.distanceTo(physics.pos))}m`;
+    el.querySelector('.t-hp i').style.width = `${Math.max(0, (e.hp / e.maxHp) * 100)}%`;
   }
 }
 
-// ---------- Camera Rig ----------
-const camPosSmooth = new THREE.Vector3(64, 96, 294);
-const camLookSmooth = new THREE.Vector3(0, 72, 180);
-const desiredCamPos = new THREE.Vector3();
-const desiredLook = new THREE.Vector3();
-const camUp = new THREE.Vector3(0, 1, 0);
+function drawRadar(headingRad, selectedEnemy) {
+  const cx = 56;
+  const cy = 56;
+  const range = 1450;
+  radarCtx.clearRect(0, 0, 112, 112);
 
-function updateCamera(time, dt, mach, gLoad) {
-  const mode = gameState === 'title' ? 'TITLE' : CAM_MODES[camModeIdx];
-  const worldUp = new THREE.Vector3(0, 1, 0);
-  const jetUp = new THREE.Vector3(0, 1, 0).applyQuaternion(jetQuat);
-  const jetRight = new THREE.Vector3(1, 0, 0).applyQuaternion(jetQuat);
+  radarCtx.strokeStyle = 'rgba(162,246,224,0.22)';
+  radarCtx.lineWidth = 1;
+  radarCtx.beginPath();
+  radarCtx.arc(cx, cy, 26, 0, Math.PI * 2);
+  radarCtx.arc(cx, cy, 50, 0, Math.PI * 2);
+  radarCtx.moveTo(cx, 4); radarCtx.lineTo(cx, 108);
+  radarCtx.moveTo(4, cy); radarCtx.lineTo(108, cy);
+  radarCtx.stroke();
 
-  if (mode === 'TITLE') {
-    // Cinematic sweeping three-quarter hero angle showing jet PBR metal, city SSR, canyon, clouds & god rays
-    const sweep = Math.sin(time * 0.22) * 0.34;
-    desiredCamPos.copy(jetPos)
-      .addScaledVector(jetFwd, -24.5)
-      .addScaledVector(jetRight, 11.5 + sweep * 14.0)
-      .addScaledVector(worldUp, 5.2 + Math.cos(time * 0.35) * 1.6);
-    desiredLook.copy(jetPos).addScaledVector(jetFwd, 18.0).addScaledVector(jetRight, -3.5);
-    camPosSmooth.lerp(desiredCamPos, Math.min(1, dt * 4.5));
-    camLookSmooth.lerp(desiredLook, Math.min(1, dt * 5.5));
-    camera.position.copy(camPosSmooth);
-    camera.up.lerp(worldUp, Math.min(1, dt * 4));
-    camera.lookAt(camLookSmooth);
-    return;
+  const cos = Math.cos(headingRad);
+  const sin = Math.sin(headingRad);
+  const plot = (wx, wz, color, size = 3) => {
+    const dx = wx - physics.pos.x;
+    const dz = wz - physics.pos.z;
+    const rx = (dx * cos - dz * sin) / range * 48;
+    const ry = (dx * sin + dz * cos) / range * 48;
+    if (Math.hypot(rx, ry) > 51) return;
+    radarCtx.fillStyle = color;
+    radarCtx.fillRect(cx + rx - size * 0.5, cy + ry - size * 0.5, size, size);
+  };
+
+  const rw = airbase.getRunwayInfo();
+  plot(rw.x, rw.z, '#52e5c5', 5);
+  for (const c of activeCheckpoints) {
+    if (!c.done) plot(c.x, c.z, '#ffd166', 4);
   }
-
-  if (mode === 'COCKPIT') {
-    desiredCamPos.copy(jetPos).addScaledVector(jetFwd, 3.85).addScaledVector(jetUp, 1.38);
-    desiredLook.copy(desiredCamPos).addScaledVector(jetFwd, 120);
-    camera.position.copy(desiredCamPos);
-    camera.up.copy(jetUp);
-    camera.lookAt(desiredLook);
-    jet.visual.visible = true;
-    return;
+  for (const e of combat.enemies) {
+    plot(e.pos.x, e.pos.z, e === selectedEnemy ? '#ff3b2c' : '#ff9c42', e === selectedEnemy ? 5 : 3.5);
   }
-
-  if (mode === 'HERO') {
-    const a = time * 0.42;
-    desiredCamPos.copy(jetPos)
-      .addScaledVector(jetFwd, Math.sin(a) * 16 - 10)
-      .addScaledVector(jetRight, Math.cos(a) * 20)
-      .addScaledVector(worldUp, 5.0 + Math.sin(a * 0.7) * 3.0);
-    desiredLook.copy(jetPos);
-    camPosSmooth.lerp(desiredCamPos, Math.min(1, dt * 6));
-    camera.position.copy(camPosSmooth);
-    camera.up.lerp(worldUp, Math.min(1, dt * 5));
-    camera.lookAt(desiredLook);
-    return;
-  }
-
-  if (mode === 'ORBIT') {
-    const a = time * 0.25;
-    desiredCamPos.copy(jetPos).add(new THREE.Vector3(Math.sin(a) * 34, 11, Math.cos(a) * 34));
-    camPosSmooth.lerp(desiredCamPos, Math.min(1, dt * 6));
-    camera.position.copy(camPosSmooth);
-    camera.up.copy(worldUp);
-    camera.lookAt(jetPos);
-    return;
-  }
-
-  // Default CHASE camera: dynamic speed pullback + subtle high-G camera shake
-  const dist = 23.5 + mach * 5.2;
-  const shakeAmt = Math.max(0, (throttle - 0.85) * 0.45 + (gLoad - 2.5) * 0.08);
-  desiredCamPos.copy(jetPos)
-    .addScaledVector(jetFwd, -dist)
-    .addScaledVector(worldUp, 6.2)
-    .addScaledVector(jetUp, 1.4);
-
-  if (shakeAmt > 0.01) {
-    desiredCamPos.x += (Math.random() - 0.5) * shakeAmt;
-    desiredCamPos.y += (Math.random() - 0.5) * shakeAmt;
-  }
-
-  desiredLook.copy(jetPos).addScaledVector(jetFwd, 42.0);
-  camPosSmooth.lerp(desiredCamPos, Math.min(1, dt * 7.8));
-  camLookSmooth.lerp(desiredLook, Math.min(1, dt * 10.0));
-  camera.position.copy(camPosSmooth);
-  camUp.lerp(jetUp.clone().lerp(worldUp, 0.72).normalize(), Math.min(1, dt * 5.0));
-  camera.up.copy(camUp);
-  camera.lookAt(camLookSmooth);
-
-  // Dynamic FOV rush when kicking afterburner past Mach 1
-  const targetFov = 58 + Math.max(0, (mach - 0.65) * 18);
-  if (Math.abs(camera.fov - targetFov) > 0.1) {
-    camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 4.0));
-    camera.updateProjectionMatrix();
-  }
+  radarCtx.fillStyle = '#ffffff';
+  radarCtx.beginPath();
+  radarCtx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+  radarCtx.fill();
 }
 
-// ---------- Main Loop ----------
+// ---------- Priority-Based Deduplicated Warning Manager ----------
+function evaluateWarnings(state) {
+  let msg = '';
+  let kind = '';
+  if (combat.enemyMissiles.length > 0) {
+    msg = 'MISSILE WARNING';
+    kind = 'MISSILE';
+  } else if (!state.onGround && state.altitudeAGL < 38 && state.verticalSpeed < -8) {
+    msg = 'PULL UP';
+    kind = 'PULL_UP';
+  } else if (!state.onGround && state.altitudeAGL < 55) {
+    msg = 'TERRAIN';
+    kind = 'TERRAIN';
+  } else if (state.isStalling) {
+    msg = 'STALL';
+    kind = 'STALL';
+  } else if (state.overspeed) {
+    msg = 'OVERSPEED';
+    kind = 'OVERSPEED';
+  } else if (!state.onGround && state.altitudeAGL < 95 && state.gearProgress < 0.5) {
+    msg = 'LOW ALTITUDE';
+    kind = 'LOW_ALT';
+  } else if (hull < 35) {
+    msg = 'ENGINE DAMAGE';
+    kind = 'DAMAGE';
+  }
+
+  const elWarn = document.getElementById('hud-warning-banner');
+  elWarn.textContent = msg;
+  elWarn.classList.toggle('show', Boolean(msg));
+  if (kind && kind !== prevWarning) {
+    audio.playWarning(kind);
+  } else if (kind === 'MISSILE' || kind === 'PULL_UP') {
+    audio.playWarning(kind);
+  }
+  prevWarning = kind;
+}
+
+// ---------- Final Boot & Main Loop ----------
+setLoad(100, 'Ready for takeoff.');
+setTimeout(() => {
+  elLoading.classList.add('hidden');
+  appState = 'menu';
+  elMenu.classList.remove('hidden');
+  physics.placeAirborne(32, 92, 235, 0.56, 175);
+}, 180);
+
 const clock = new THREE.Clock();
 let elapsed = 0;
-let fpsAccum = 0;
-let fpsFrames = 0;
-let exhaustTimer = 0;
-const tmpWorldA = new THREE.Vector3();
-const tmpWorldB = new THREE.Vector3();
+let fpsAcc = 0;
+let fpsCnt = 0;
+let exhaustTick = 0;
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
 const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-
-const sunVec = new THREE.Vector3(...currentPreset.sunDir).normalize();
+const sunVec = new THREE.Vector3(...currentWeather.sunDir).normalize();
 
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
+
+  fpsAcc += rawDt;
+  fpsCnt++;
+  if (fpsAcc >= 0.45) {
+    document.getElementById('hud-fps').textContent = `${Math.round(fpsCnt / fpsAcc)} FPS`;
+    fpsAcc = 0;
+    fpsCnt = 0;
+  }
+
+  if (appState === 'paused') return;
+
   elapsed += dt;
+  const ctrl = appState === 'play' ? input.poll() : { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, fireCannon: false };
 
-  // FPS counter
-  fpsAccum += rawDt;
-  fpsFrames++;
-  if (fpsAccum >= 0.45) {
-    elFps.textContent = `${Math.round(fpsFrames / fpsAccum)} FPS`;
-    fpsAccum = 0;
-    fpsFrames = 0;
-  }
+  if (appState === 'menu') {
+    // Graceful live 3D menu orbit showcasing jet, biome, forest, airbase & ocean
+    physics.pos.set(
+      32 + Math.sin(elapsed * 0.14) * 55,
+      96 + Math.sin(elapsed * 0.25) * 10,
+      240 + Math.cos(elapsed * 0.14) * 45
+    );
+    physics.quat.setFromEuler(new THREE.Euler(0.03, 0.56 + Math.sin(elapsed * 0.16) * 0.22, Math.sin(elapsed * 0.22) * 0.18, 'YXZ'));
+    physics.fwd.set(0, 0, -1).applyQuaternion(physics.quat);
+    jet.root.position.copy(physics.pos);
+    jet.root.quaternion.copy(physics.quat);
+    jet.updateVisuals(elapsed, 0.72, 0, Math.sin(elapsed * 0.22) * 0.2, 0, { afterburner: false, gearProgress: 0 });
+  } else if (appState === 'play') {
+    missionTime += dt;
+    const rw = airbase.getRunwayInfo();
+    const phyRes = physics.step(dt, ctrl, rw, currentBiome.hasOcean);
+    const st = physics.getState();
 
-  // Control inputs
-  let pitchInput = 0;
-  let rollInput = 0;
-  let yawInput = 0;
-
-  if (gameState === 'title' || fxSettings.autopilot) {
-    // Graceful scenic figure-8 / wide harbor banking orbit so SSR, city, canyon & clouds fill frame
-    const bankWave = Math.sin(elapsed * 0.24);
-    if (gameState === 'title') {
-      jetPos.set(
-        48 + Math.sin(elapsed * 0.16) * 42,
-        88 + Math.sin(elapsed * 0.32) * 10,
-        245 + Math.cos(elapsed * 0.14) * 35
-      );
-      jetQuat.setFromEuler(new THREE.Euler(0.03 + Math.sin(elapsed * 0.32) * 0.05, 0.54 + Math.sin(elapsed * 0.18) * 0.18, bankWave * 0.24, 'YXZ'));
-      throttle = 0.88 + 0.12 * Math.sin(elapsed * 0.5);
-      airspeed = 295 + Math.sin(elapsed * 0.4) * 45;
-      rollInput = bankWave * 0.35;
-      pitchInput = Math.cos(elapsed * 0.32) * 0.18;
-    } else {
-      // Active moving autopilot keeping gentle wings-level scenic bank (prevents accidental cloud whiteout / crashes)
-      tmpEuler.setFromQuaternion(jetQuat, 'YXZ');
-      rollInput = THREE.MathUtils.clamp((0.20 - tmpEuler.z) * 1.6, -0.45, 0.45);
-      pitchInput = THREE.MathUtils.clamp((0.02 - tmpEuler.x) * 2.4, -0.5, 0.5);
-      yawInput = 0.08;
-      throttle = 0.88;
+    if (phyRes.touchedRunway) {
+      audio.playTouchdown();
+      showToast(phyRes.hardLanding ? 'HARD TOUCHDOWN' : 'SMOOTH TOUCHDOWN');
     }
-  } else if (gameState === 'play' || gameState === 'free') {
-    const inv = fxSettings.invertPitch ? -1 : 1;
-    if (keys['KeyW'] || keys['ArrowUp']) pitchInput += 1 * inv;
-    if (keys['KeyS'] || keys['ArrowDown']) pitchInput -= 1 * inv;
-    if (keys['KeyA'] || keys['ArrowLeft']) rollInput += 1;
-    if (keys['KeyD'] || keys['ArrowRight']) rollInput -= 1;
-    if (keys['KeyQ']) yawInput += 1;
-    if (keys['KeyE']) yawInput -= 1;
-
-    if (mouseDown) {
-      rollInput -= mouseSteerX * 0.95;
-      pitchInput += mouseSteerY * 0.95 * inv;
+    if (phyRes.crashed) {
+      particles.spawnExplosion(physics.pos.x, physics.pos.y, physics.pos.z, 1.7);
+      audio.playExplosion(20);
+      endMission(false, 'Aircraft destroyed on impact with terrain or water.');
     }
 
-    if (keys['ShiftLeft'] || keys['ShiftRight']) throttle = Math.min(1.0, throttle + dt * 0.72);
-    if (keys['ControlLeft'] || keys['ControlRight']) throttle = Math.max(0.22, throttle - dt * 0.72);
-  }
-
-  // Smooth rotational flight dynamics (arcade-realistic responsiveness)
-  if (gameState !== 'title') {
-    pitchRate = THREE.MathUtils.lerp(pitchRate, pitchInput * 1.45, Math.min(1, dt * 6.5));
-    rollRate = THREE.MathUtils.lerp(rollRate, rollInput * 2.45, Math.min(1, dt * 8.0));
-    yawRate = THREE.MathUtils.lerp(yawRate, yawInput * 0.85, Math.min(1, dt * 6.0));
-
-    const qPitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitchRate * dt);
-    const qRoll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), rollRate * dt);
-    const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRate * dt);
-    jetQuat.multiply(qYaw).multiply(qPitch).multiply(qRoll).normalize();
-
-    // Subtle natural banking turn coordination
-    tmpEuler.setFromQuaternion(jetQuat, 'YXZ');
-    const bankYaw = Math.sin(tmpEuler.z) * 0.58;
-    if (Math.abs(bankYaw) > 0.01) {
-      jetQuat.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), bankYaw * dt));
-    }
-
-    // Airspeed model driven by throttle + gravity pitch energy
-    jetFwd.set(0, 0, -1).applyQuaternion(jetQuat);
-    const targetSpeed = 110 + throttle * 305 - jetFwd.y * 55;
-    airspeed = THREE.MathUtils.lerp(airspeed, THREE.MathUtils.clamp(targetSpeed, 95, 445), Math.min(1, dt * 1.45));
-    jetVel.copy(jetFwd).multiplyScalar(airspeed);
-    jetPos.addScaledVector(jetVel, dt);
-
-    // Gentle world boundary turnaround so player stays in the scenic bay/canyon arena
-    const horizDist = Math.hypot(jetPos.x, jetPos.z);
-    if (horizDist > WORLD.maxRadius) {
-      const toCenter = new THREE.Vector3(-jetPos.x, 0, -jetPos.z).normalize();
-      const targetQ = new THREE.Quaternion().setFromRotationMatrix(
-        new THREE.Matrix4().lookAt(jetPos, new THREE.Vector3(0, jetPos.y, 0), new THREE.Vector3(0, 1, 0))
-      );
-      jetQuat.slerp(targetQ, dt * 1.5);
-    }
-
-    // Soft ceiling cap above storm clouds
-    if (jetPos.y > 760) {
-      jetPos.y = 760;
-      jetQuat.slerp(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.18, tmpEuler.y, tmpEuler.z, 'YXZ')), dt * 2);
-    }
-
-    // Ground / ocean clearance safety (soft warning + bounce in free flight, real damage in combat)
-    const groundY = Math.max(WORLD.seaLevel + 4.5, getTerrainHeight(jetPos.x, jetPos.z) + 8.5);
-    const lowWarn = jetPos.y < groundY + 32;
-    elWarnBanner.classList.toggle('show', lowWarn);
-    if (jetPos.y < groundY) {
-      jetPos.y = groundY + 3;
-      const pullQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.28, tmpEuler.y, tmpEuler.z * 0.5, 'YXZ'));
-      jetQuat.slerp(pullQ, 0.35);
-      if (gameState === 'play') {
-        hull = Math.max(0, hull - 18);
-        particles.spawnImpactSparks(jetPos.x, jetPos.y - 2, jetPos.z, 14);
-        showToast('TERRAIN GLANCING HIT');
-      }
-    }
-  } else {
-    jetFwd.set(0, 0, -1).applyQuaternion(jetQuat);
-    jetVel.copy(jetFwd).multiplyScalar(airspeed);
-  }
-
-  // Mach number & G-load calculation
-  const mach = airspeed / 318.0; // tuned so full AB pushes smoothly past Mach 1.25!
-  const instantG = 1.0 + Math.abs(pitchRate) * (airspeed / 65) + Math.abs(rollRate) * 0.35;
-  smoothedG = THREE.MathUtils.lerp(smoothedG, Math.min(9.5, instantG), Math.min(1, dt * 6));
-
-  // Transonic Sonic Boom trigger!
-  if (gameState === 'play' || gameState === 'free') {
-    if (mach >= 1.0 && !crossedMach) {
+    // Sonic boom
+    if (st.mach >= 1.0 && !crossedMach) {
       crossedMach = true;
       audio.playSonicBoom();
       showToast('MACH 1.0 // SONIC BOOM');
-    } else if (mach < 0.94) {
+    } else if (st.mach < 0.94) {
       crossedMach = false;
     }
-  }
 
-  // Sync Jet transform & animated surfaces
-  jet.root.position.copy(jetPos);
-  jet.root.quaternion.copy(jetQuat);
-  jet.updateVisuals(elapsed, throttle, pitchInput, rollInput, yawInput);
-
-  // Ray-Marched Prandtl-Glauert Vapor Cone intensity (peaks transonically + high-G turns + FX override!)
-  const transonicBell = Math.exp(-Math.pow((mach - 1.01) / 0.24, 2.0));
-  const gVapor = THREE.MathUtils.clamp((smoothedG - 2.8) * 0.22, 0, 0.55);
-  const titleHint = gameState === 'title' ? 0.52 : 0.0;
-  const vaporBase = fxSettings.forceVapor ? 1.15 : Math.max(transonicBell, gVapor, titleHint);
-  vapor.update(elapsed, camera, vaporBase * fxSettings.vapor);
-
-  // Exhaust flame, smoke & wingtip vortex contrail particles
-  exhaustTimer += dt;
-  if (exhaustTimer >= 0.025) {
-    exhaustTimer = 0;
-    jet.leftExhaust.getWorldPosition(tmpWorldA);
-    jet.rightExhaust.getWorldPosition(tmpWorldB);
-    const exVel = jetVel.clone().multiplyScalar(0.18);
-    particles.spawnExhaust(tmpWorldA.x, tmpWorldA.y, tmpWorldA.z, exVel.x, exVel.y, exVel.z, throttle);
-    particles.spawnExhaust(tmpWorldB.x, tmpWorldB.y, tmpWorldB.z, exVel.x, exVel.y, exVel.z, throttle);
-
-    if (smoothedG > 2.1 || jetPos.y > 230 || gameState === 'title') {
-      const cStr = Math.min(1.0, (smoothedG - 1.5) * 0.35 + (gameState === 'title' ? 0.45 : 0.25));
-      jet.leftTip.getWorldPosition(tmpWorldA);
-      jet.rightTip.getWorldPosition(tmpWorldB);
-      particles.spawnContrail(tmpWorldA.x, tmpWorldA.y, tmpWorldA.z, cStr);
-      particles.spawnContrail(tmpWorldB.x, tmpWorldB.y, tmpWorldB.z, cStr);
+    // Cannon fire
+    cannonCooldown = Math.max(0, cannonCooldown - dt);
+    if (ctrl.fireCannon && cannonCooldown <= 0 && ammo > 0) {
+      cannonCooldown = 0.068;
+      ammo--;
+      combat.fireCannon(physics.pos, physics.quat, physics.vel);
     }
-  }
 
-  // Weapons & reloads
-  if (missileReloadTimer > 0) {
-    missileReloadTimer -= dt;
-  } else if (missilesReady < missilesMax) {
-    missilesReloadTick();
-  }
-  function missilesReloadTick() {
-    missilesReady++;
-    missileReloadTimer = 4.2;
-    renderMissilePips();
-  }
+    // Missile reload
+    if (missilesReady < missilesMax) {
+      missileReload += dt;
+      if (missileReload >= 5.0) {
+        missileReload = 0;
+        missilesReady++;
+        renderMissilePips();
+      }
+    }
 
-  if (flareTimer > 0) flareTimer -= dt;
-  if (cannonTimer > 0) cannonTimer -= dt;
+    // Hit marker decay
+    hitMarkerTimer = Math.max(0, hitMarkerTimer - dt);
+    document.getElementById('hud-hit-marker').classList.toggle('show', hitMarkerTimer > 0);
 
-  if ((gameState === 'play' || gameState === 'free') && keys['Space'] && cannonTimer <= 0 && ammo > 0) {
-    cannonTimer = 0.065;
-    ammo--;
-    combat.fireCannon(jetPos, jetQuat, jetVel);
-  }
-
-  // Update subsystems
-  sky.uniforms.uTime.value = elapsed;
-  sky.mesh.position.copy(camera.position); // sky dome stays centered on camera
-  forest.update(elapsed);
-  city.update(elapsed, dt);
-
-  let lockedTarget = null;
-  if (gameState === 'play') {
-    lockedTarget = combat.findBestLockTarget(jetPos, jetFwd);
-    if (lockedTarget) audio.playLockBeep(true);
+    // Update combat AI
+    if (selectedTargetIdx >= combat.enemies.length) selectedTargetIdx = Math.max(0, combat.enemies.length - 1);
+    const selectedEnemy = combat.enemies[selectedTargetIdx] || null;
     combat.update(
       dt,
-      elapsed,
-      jetPos,
-      jetQuat,
-      flareTimer > 0,
-      (pts, kind) => {
-        score += pts;
-        kills++;
-        showToast(`${kind} DESTROYED +${pts}`);
+      physics.pos,
+      st.airbrake,
+      (pts, kind, id) => {
+        missionScore += pts;
+        missionKills++;
+        showToast(`${kind} ${id} DESTROYED +${pts}`);
       },
       (dmg) => {
         hull = Math.max(0, hull - dmg);
-        showToast('MISSILE IMPACT');
-      }
+        showToast('HULL HIT');
+        if (hull <= 0) endMission(false, 'Aircraft shot down in combat.');
+      },
+      () => { hitMarkerTimer = 0.16; }
     );
 
-    if (combat.enemies.length === 0) {
-      waveClearTimer += dt;
-      if (waveClearTimer > 2.2) {
-        waveClearTimer = 0;
-        wave++;
-        hull = Math.min(100, hull + 25);
-        missilesReady = missilesMax;
-        renderMissilePips();
-        combat.spawnWave(wave);
+    // Update 3D Checkpoints
+    for (let i = 0; i < activeCheckpoints.length; i++) {
+      const c = activeCheckpoints[i];
+      if (c.done) continue;
+      checkpointMeshes[i].rotation.y += dt * 0.8;
+      if (Math.hypot(physics.pos.x - c.x, physics.pos.y - c.y, physics.pos.z - c.z) < (c.r || 45)) {
+        c.done = true;
+        checkpointMeshes[i].visible = false;
+        missionScore += 200;
+        audio.playTone(880, 0.22);
+        showToast('CHECKPOINT CLEARED +200');
       }
     }
 
-    if (hull <= 0) {
-      gameState = 'gameover';
-      particles.spawnExplosion(jetPos.x, jetPos.y, jetPos.z, 1.8);
-      audio.playExplosion(20);
-      elHud.classList.add('hidden');
-      elGameOver.classList.remove('hidden');
-      document.getElementById('go-score').textContent = score;
-      document.getElementById('go-wave').textContent = wave;
-      document.getElementById('go-kills').textContent = kills;
+    // Mission Completion Checks
+    if (currentMission && appState === 'play') {
+      if (currentMission.goalType === 'climb' && physics.pos.y >= currentMission.goalAlt) {
+        missionScore += 500;
+        endMission(true, 'Clean takeoff and climb accomplished!');
+      } else if (currentMission.goalType === 'checkpoints' && activeCheckpoints.every((c) => c.done)) {
+        missionScore += 800;
+        endMission(true, 'All navigation checkpoints cleared.');
+      } else if (currentMission.goalType === 'destroy_all' && combat.enemies.length === 0) {
+        missionScore += 1000;
+        endMission(true, 'All hostile targets eliminated.');
+      } else if (currentMission.goalType === 'land' && st.onRunway && st.airspeed < 28 && phyRes.touchedRunway) {
+        missionScore += 1200;
+        endMission(true, 'Touchdown confirmed on runway. Welcome back.');
+      } else if (currentMission.goalType === 'land' && st.onRunway && st.airspeed < 18 && missionTime > 8) {
+        missionScore += 1200;
+        endMission(true, 'Aircraft safely stopped on the runway!');
+      }
     }
+
+    // Update aircraft visuals & exhaust/contrails
+    jet.root.position.copy(physics.pos);
+    jet.root.quaternion.copy(physics.quat);
+    jet.updateVisuals(elapsed, st.throttle, ctrl.pitch, ctrl.roll, ctrl.yaw, st);
+
+    exhaustTick += dt;
+    if (exhaustTick > 0.03) {
+      exhaustTick = 0;
+      if (st.throttle > 0.15) {
+        jet.leftExhaust.getWorldPosition(tmpA);
+        jet.rightExhaust.getWorldPosition(tmpB);
+        particles.spawnExhaust(tmpA.x, tmpA.y, tmpA.z, physics.vel.x * 0.15, physics.vel.y * 0.15, physics.vel.z * 0.15, st.afterburner ? 1.0 : st.throttle * 0.65);
+        particles.spawnExhaust(tmpB.x, tmpB.y, tmpB.z, physics.vel.x * 0.15, physics.vel.y * 0.15, physics.vel.z * 0.15, st.afterburner ? 1.0 : st.throttle * 0.65);
+      }
+      // Realistic contrails ONLY at high altitude/cold air or high-G turns
+      if (settings.effects.contrails && (physics.pos.y > 260 || currentWeather.tempC < 0 || st.gLoad > 3.2)) {
+        jet.leftTip.getWorldPosition(tmpA);
+        jet.rightTip.getWorldPosition(tmpB);
+        particles.spawnContrail(tmpA.x, tmpA.y, tmpA.z, Math.min(1, st.airspeed / 180));
+        particles.spawnContrail(tmpB.x, tmpB.y, tmpB.z, Math.min(1, st.airspeed / 180));
+      }
+    }
+
+    // Transonic vapor cone
+    const vaporAmt = Math.exp(-Math.pow((st.mach - 1.0) / 0.22, 2.0)) * (st.altitudeAGL < 650 ? 1.0 : 0.45);
+    vapor.update(elapsed, camera, vaporAmt);
+
+    // Update audio & warnings
+    audio.updateEngine(st.throttle, st.afterburner, st.mach, true);
+    evaluateWarnings(st);
+
+    // Update telemetry HUD from REAL physics state
+    tmpEuler.setFromQuaternion(physics.quat, 'YXZ');
+    const headingDeg = ((THREE.MathUtils.radToDeg(-tmpEuler.y) % 360) + 360) % 360;
+    const pitchDeg = THREE.MathUtils.radToDeg(tmpEuler.x);
+    const rollDeg = THREE.MathUtils.radToDeg(tmpEuler.z);
+
+    const wrapW = elCompass.parentElement.clientWidth || 300;
+    elCompass.style.transform = `translate3d(${(wrapW * 0.5 - (360 + headingDeg) * 2).toFixed(1)}px, 0, 0)`;
+    document.getElementById('hud-heading-readout').textContent = String(Math.round(headingDeg)).padStart(3, '0');
+    document.getElementById('hud-horizon').style.transform = `rotate(${(-rollDeg).toFixed(1)}deg) translateY(${(pitchDeg * 3.0).toFixed(1)}px)`;
+
+    document.getElementById('hud-speed').textContent = String(Math.round(st.airspeed * 1.94384));
+    document.getElementById('hud-mach').textContent = st.mach.toFixed(2);
+    document.getElementById('hud-thr-pct').textContent = `${Math.round(st.throttle * 100)}%`;
+    document.getElementById('hud-thr-fill').style.width = `${Math.round(st.throttle * 100)}%`;
+    document.getElementById('hud-ab-tag').classList.toggle('on', st.afterburner);
+    document.getElementById('hud-brake-tag').classList.toggle('on', st.airbrake);
+    document.getElementById('hud-gear-tag').classList.toggle('on', st.gearDown);
+    document.getElementById('hud-g').textContent = st.gLoad.toFixed(1);
+    document.getElementById('hud-aoa').textContent = `${st.aoaDeg.toFixed(1)}°`;
+    document.getElementById('hud-pitch').textContent = `${Math.round(pitchDeg)}°`;
+    document.getElementById('hud-roll').textContent = `${Math.round(rollDeg)}°`;
+    document.getElementById('hud-alt').textContent = String(Math.max(0, Math.round(physics.pos.y * 3.28084))).padStart(4, '0');
+    document.getElementById('hud-agl').textContent = String(Math.round(st.altitudeAGL * 3.28084));
+    document.getElementById('hud-vsi').textContent = `${st.verticalSpeed >= 0 ? '+' : ''}${Math.round(st.verticalSpeed * 19.68)}`;
+    document.getElementById('hud-hull-pct').textContent = `${Math.round(hull)}%`;
+    document.getElementById('hud-hull-fill').style.width = `${Math.round(hull)}%`;
+    document.getElementById('hud-ammo').textContent = String(ammo);
+    document.getElementById('hud-targets').textContent = String(combat.enemies.length);
+    document.getElementById('hud-score').textContent = String(missionScore);
+    document.getElementById('hud-lock-banner').classList.toggle('show', Boolean(selectedEnemy));
+
+    updateTargetMarkers(selectedEnemy);
+    drawRadar(-tmpEuler.y, selectedEnemy);
   }
 
+  // World updates
+  sky.uniforms.uTime.value = elapsed;
+  sky.mesh.position.copy(camera.position);
+  vegetation.update(elapsed);
+  airbase.update(elapsed, dt);
+  if (city.group.visible) city.update(elapsed, dt);
   particles.update(dt, window.innerHeight);
-  audio.updateEngine(throttle, mach, gameState === 'play' || gameState === 'free');
-  updateCamera(elapsed, dt, mach, smoothedG);
+  weatherFX.update(dt, elapsed, camera.position, () => audio.playThunder());
 
-  // Subtle mist wrap when flying straight through volumetric storm clouds
-  const inCloudMist =
-    jetPos.y > WORLD.cloudBase + 25 && jetPos.y < WORLD.cloudTop - 25
-      ? Math.min(1, ((Math.sin(jetPos.x * 0.005) * Math.cos(jetPos.z * 0.005)) * 0.5 + 0.5) * fxSettings.clouds * 0.85)
-      : 0;
+  const camState = physics.getState();
+  camMgr.update(dt, elapsed, physics.pos, physics.quat, physics.fwd, camState, appState === 'menu' || appState === 'loading', currentBiome.hasOcean, jet.visual);
 
-  // Render full multi-pass HDR frame (SSR -> Ocean -> Vapor -> Volumetric Clouds -> God Rays -> Anamorphic -> ACES)
-  sunVec.set(...currentPreset.sunDir).normalize();
+  sunVec.set(...currentWeather.sunDir).normalize();
   post.renderFrame({
     scene,
     camera,
@@ -867,55 +951,21 @@ function animate() {
     sunDir: sunVec,
     time: elapsed,
     dt,
-    fxSettings,
-    speedFactor: THREE.MathUtils.clamp((mach - 0.82) / 0.55, 0, 1),
-    gBlackout: THREE.MathUtils.clamp((smoothedG - 5.2) / 4.0, 0, 0.75),
-    inCloudMist
+    fxSettings: {
+      ssrEnabled: settings.effects.ssr && currentGraphics.allowSSR,
+      ssr: 0.9,
+      cloudsEnabled: settings.effects.clouds && currentGraphics.allowClouds,
+      clouds: currentWeather.cloudDensity,
+      godRaysEnabled: settings.effects.godRays && currentGraphics.allowGodRays,
+      godRays: currentWeather.ambientNight > 0.7 ? 0.3 : 0.85,
+      anamorphicEnabled: settings.effects.anamorphic && currentGraphics.allowAnamorphic,
+      anamorphic: 0.85,
+      presetTint: currentWeather.anamorphicTint
+    },
+    speedFactor: THREE.MathUtils.clamp((camState.mach - 0.82) / 0.5, 0, 1),
+    gBlackout: THREE.MathUtils.clamp((camState.gLoad - 5.2) / 4.2, 0, 0.65),
+    inCloudMist: physics.pos.y > currentWeather.cloudBase + 25 && physics.pos.y < currentWeather.cloudTop - 25 ? 0.14 : 0
   });
-
-  // Update holographic HUD
-  if (gameState === 'play' || gameState === 'free') {
-    tmpEuler.setFromQuaternion(jetQuat, 'YXZ');
-    const headingDeg = ((THREE.MathUtils.radToDeg(-tmpEuler.y) % 360) + 360) % 360;
-    const pitchDeg = THREE.MathUtils.radToDeg(tmpEuler.x);
-    const rollDeg = THREE.MathUtils.radToDeg(tmpEuler.z);
-
-    // Scroll compass tape seamlessly
-    const pxPerDeg = 30 / 15; // 2px per degree
-    const stripCenterOffset = (360 + headingDeg) * pxPerDeg;
-    const wrapW = elCompass.parentElement.clientWidth || 320;
-    elCompass.style.transform = `translate3d(${(wrapW * 0.5 - stripCenterOffset).toFixed(1)}px, 0, 0)`;
-    elHeading.textContent = String(Math.round(headingDeg)).padStart(3, '0');
-
-    // Artificial horizon & pitch ladder
-    elHorizon.style.transform = `rotate(${(-rollDeg).toFixed(1)}deg) translateY(${(pitchDeg * 3.2).toFixed(1)}px)`;
-
-    const vsi = (jetPos.y - prevY) / Math.max(0.001, dt);
-    prevY = jetPos.y;
-
-    elSpeed.textContent = String(Math.round(airspeed * 1.94384));
-    elMach.textContent = mach.toFixed(2);
-    elThrPct.textContent = `${Math.round(throttle * 100)}%`;
-    elThrFill.style.width = `${Math.round(throttle * 100)}%`;
-    elAbTag.classList.toggle('on', throttle > 0.56);
-    elG.textContent = smoothedG.toFixed(1);
-    elAoa.textContent = `${(Math.abs(pitchRate) * 4.2 + 1.4).toFixed(1)}°`;
-    elAlt.textContent = String(Math.max(0, Math.round(jetPos.y * 3.28084))).padStart(4, '0');
-    elVsi.textContent = `${vsi >= 0 ? '+' : ''}${Math.round(vsi * 19.68)}`;
-    elHullPct.textContent = `${Math.round(hull)}%`;
-    elHullFill.style.width = `${Math.round(hull)}%`;
-    elAmmo.textContent = String(ammo);
-    elFlares.textContent = String(flares);
-    elWave.textContent = String(wave).padStart(2, '0');
-    elTargets.textContent = String(combat.enemies.length).padStart(2, '0');
-    elScore.textContent = String(score).padStart(4, '0');
-
-    elMachBanner.classList.toggle('show', vaporBase > 0.42);
-    elLockBanner.classList.toggle('show', Boolean(lockedTarget));
-    elVignette.style.opacity = String(0.65 + THREE.MathUtils.clamp((smoothedG - 3.5) / 5.0, 0, 0.35));
-
-    updateTargetMarkers(lockedTarget);
-  }
 }
 
 animate();

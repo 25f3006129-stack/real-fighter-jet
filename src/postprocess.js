@@ -329,83 +329,115 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
     gBlackout,
     inCloudMist
   }) {
-    // Pass 1: Render scene WITHOUT ocean or vapor into ssrRT so water SSR mirrors city, bridge, cliffs & jet!
-    ocean.mesh.visible = false;
-    const prevVaporVis = vapor.mesh.visible;
-    vapor.mesh.visible = false;
+    const useSSR = Boolean(fxSettings.ssrEnabled && fxSettings.ssr > 0.01 && ocean.mesh.visible);
+    const useClouds = Boolean(fxSettings.cloudsEnabled && fxSettings.clouds > 0.01);
+    const useGodRays = Boolean(fxSettings.godRaysEnabled && fxSettings.godRays > 0.01);
+    const useAnamorphic = Boolean(fxSettings.anamorphicEnabled && fxSettings.anamorphic > 0.01);
 
-    renderer.setRenderTarget(ssrRT);
-    renderer.clear();
-    renderer.render(scene, camera);
+    if (!useClouds) {
+      renderer.setRenderTarget(cloudRT);
+      renderer.clear();
+    }
+    if (!useGodRays) {
+      renderer.setRenderTarget(rayRT);
+      renderer.clear();
+    }
+    if (!useAnamorphic) {
+      renderer.setRenderTarget(brightRT);
+      renderer.clear();
+      renderer.setRenderTarget(streakRT2);
+      renderer.clear();
+    }
 
-    // Pass 2: Show ocean & ray-marched vapor cone; render full HDR scene with real depth buffer
-    ocean.mesh.visible = true;
-    vapor.mesh.visible = prevVaporVis;
-    ocean.update(time, camera, ssrRT.texture, ssrRT.depthTexture);
+    // Pass 1: SSR reflection pass (skipped when disabled / LOW mode)
+    if (useSSR) {
+      ocean.mesh.visible = false;
+      const prevVaporVis = vapor.mesh.visible;
+      vapor.mesh.visible = false;
+      renderer.setRenderTarget(ssrRT);
+      renderer.clear();
+      renderer.render(scene, camera);
+      ocean.mesh.visible = true;
+      vapor.mesh.visible = prevVaporVis;
+      ocean.uniforms.uSSRStrength.value = fxSettings.ssr;
+      ocean.update(time, camera, ssrRT.texture, ssrRT.depthTexture);
+    } else {
+      ocean.uniforms.uSSRStrength.value = 0.0;
+      ocean.update(time, camera, ssrRT.texture, ssrRT.depthTexture);
+    }
 
+    // Pass 2: Full HDR scene render
     renderer.setRenderTarget(hdrRT);
     renderer.clear();
     renderer.render(scene, camera);
 
-    // Pass 3: Ray-marched volumetric 3D storm clouds into half-res target using real scene depth
-    clouds.update(time, dt, camera, hdrRT.depthTexture);
-    renderer.setRenderTarget(cloudRT);
-    renderer.clear();
-    renderer.render(clouds.scene, clouds.camera);
+    // Pass 3 & 4: Volumetric 3D storm clouds
+    let activeSceneTex = hdrRT.texture;
+    if (useClouds) {
+      clouds.update(time, dt, camera, hdrRT.depthTexture);
+      renderer.setRenderTarget(cloudRT);
+      renderer.clear();
+      renderer.render(clouds.scene, clouds.camera);
 
-    // Pass 4: Composite clouds over HDR scene
-    cloudCompMat.uniforms.uSceneTex.value = hdrRT.texture;
-    cloudCompMat.uniforms.uCloudTex.value = cloudRT.texture;
-    cloudCompMat.uniforms.uInCloudMist.value = inCloudMist;
-    fsQuad.material = cloudCompMat;
-    renderer.setRenderTarget(compRT);
-    renderer.render(fsScene, fsCam);
+      cloudCompMat.uniforms.uSceneTex.value = hdrRT.texture;
+      cloudCompMat.uniforms.uCloudTex.value = cloudRT.texture;
+      cloudCompMat.uniforms.uInCloudMist.value = inCloudMist;
+      fsQuad.material = cloudCompMat;
+      renderer.setRenderTarget(compRT);
+      renderer.render(fsScene, fsCam);
+      activeSceneTex = compRT.texture;
+    }
 
     // Pass 5: Project sun position to screen space and trace crepuscular God Rays
-    sunWorldPos.copy(camera.position).addScaledVector(sunDir, 3200);
-    sunNdc.copy(sunWorldPos).project(camera);
-    camera.getWorldDirection(camFwd);
-    const sunDot = camFwd.dot(sunDir);
-    const sunVis = THREE.MathUtils.smoothstep(sunDot, 0.02, 0.55);
+    if (useGodRays) {
+      sunWorldPos.copy(camera.position).addScaledVector(sunDir, 3200);
+      sunNdc.copy(sunWorldPos).project(camera);
+      camera.getWorldDirection(camFwd);
+      const sunDot = camFwd.dot(sunDir);
+      const sunVis = THREE.MathUtils.smoothstep(sunDot, 0.02, 0.55);
 
-    godRayMat.uniforms.uSceneDepth.value = hdrRT.depthTexture;
-    godRayMat.uniforms.uCloudTex.value = cloudRT.texture;
-    godRayMat.uniforms.uSunScreenPos.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
-    godRayMat.uniforms.uIntensity.value = fxSettings.godRays;
-    godRayMat.uniforms.uSunVisible.value = sunVis;
-    fsQuad.material = godRayMat;
-    renderer.setRenderTarget(rayRT);
-    renderer.render(fsScene, fsCam);
+      godRayMat.uniforms.uSceneDepth.value = hdrRT.depthTexture;
+      godRayMat.uniforms.uCloudTex.value = cloudRT.texture;
+      godRayMat.uniforms.uSunScreenPos.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
+      godRayMat.uniforms.uIntensity.value = fxSettings.godRays;
+      godRayMat.uniforms.uSunVisible.value = sunVis;
+      fsQuad.material = godRayMat;
+      renderer.setRenderTarget(rayRT);
+      renderer.render(fsScene, fsCam);
+    }
 
     // Pass 6: Bright-pass highlight extraction
-    brightMat.uniforms.uTex.value = compRT.texture;
-    brightMat.uniforms.uThreshold.value = 0.92;
-    fsQuad.material = brightMat;
-    renderer.setRenderTarget(brightRT);
-    renderer.render(fsScene, fsCam);
+    if (useAnamorphic) {
+      brightMat.uniforms.uTex.value = activeSceneTex;
+      brightMat.uniforms.uThreshold.value = 0.94;
+      fsQuad.material = brightMat;
+      renderer.setRenderTarget(brightRT);
+      renderer.render(fsScene, fsCam);
 
-    // Pass 7: Dual-stage horizontal Panavision anamorphic streak blur
-    streakMat.uniforms.uTex.value = brightRT.texture;
-    streakMat.uniforms.uTexel.value.set(1 / brightRT.width, 1 / brightRT.height);
-    streakMat.uniforms.uStretch.value = 2.6;
-    streakMat.uniforms.uTint.value.setRGB(...(fxSettings.presetTint || [0.6, 0.82, 1.0]));
-    fsQuad.material = streakMat;
-    renderer.setRenderTarget(streakRT1);
-    renderer.render(fsScene, fsCam);
+      // Pass 7: Dual-stage horizontal Panavision anamorphic streak blur
+      streakMat.uniforms.uTex.value = brightRT.texture;
+      streakMat.uniforms.uTexel.value.set(1 / brightRT.width, 1 / brightRT.height);
+      streakMat.uniforms.uStretch.value = 2.6;
+      streakMat.uniforms.uTint.value.setRGB(...(fxSettings.presetTint || [0.6, 0.82, 1.0]));
+      fsQuad.material = streakMat;
+      renderer.setRenderTarget(streakRT1);
+      renderer.render(fsScene, fsCam);
 
-    streakMat.uniforms.uTex.value = streakRT1.texture;
-    streakMat.uniforms.uTexel.value.set(1 / streakRT1.width, 1 / streakRT1.height);
-    streakMat.uniforms.uStretch.value = 4.5;
-    streakMat.uniforms.uTint.value.setRGB(1.0, 0.98, 0.95);
-    renderer.setRenderTarget(streakRT2);
-    renderer.render(fsScene, fsCam);
+      streakMat.uniforms.uTex.value = streakRT1.texture;
+      streakMat.uniforms.uTexel.value.set(1 / streakRT1.width, 1 / streakRT1.height);
+      streakMat.uniforms.uStretch.value = 4.5;
+      streakMat.uniforms.uTint.value.setRGB(1.0, 0.98, 0.95);
+      fsQuad.material = streakMat;
+      renderer.setRenderTarget(streakRT2);
+      renderer.render(fsScene, fsCam);
+    }
 
     // Pass 8: Final ACES Filmic composite to screen
-    finalMat.uniforms.uSceneTex.value = compRT.texture;
+    finalMat.uniforms.uSceneTex.value = activeSceneTex;
     finalMat.uniforms.uGodRayTex.value = rayRT.texture;
     finalMat.uniforms.uStreakTex.value = streakRT2.texture;
     finalMat.uniforms.uBloomTex.value = brightRT.texture;
-    finalMat.uniforms.uAnamorphicIntensity.value = fxSettings.anamorphic;
+    finalMat.uniforms.uAnamorphicIntensity.value = useAnamorphic ? fxSettings.anamorphic : 0.0;
     finalMat.uniforms.uSpeedFactor.value = speedFactor;
     finalMat.uniforms.uGBlackout.value = gBlackout;
     fsQuad.material = finalMat;
