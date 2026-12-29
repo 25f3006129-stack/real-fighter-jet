@@ -191,9 +191,9 @@ export function createFlightPhysics(aircraftSpec) {
     const dqY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRate * dt);
 
     if (onGround) {
-      // On ground: yaw steers nosewheel cleanly, limit pitch rotation so tail doesn't clip runway
+      // On ground: yaw steers nosewheel cleanly, allow smooth rotation above ~72 KTS
       quat.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRate * dt * 0.85));
-      if (speed > p.stallSpeed * 0.72 && input.pitch > 0) {
+      if (speed > p.stallSpeed * 0.65 && input.pitch > 0) {
         quat.multiply(dqP);
       } else {
         // Keep fuselage level on tricycle gear
@@ -226,7 +226,8 @@ export function createFlightPhysics(aircraftSpec) {
       const targetVel = fwd.clone().multiplyScalar(speed);
       vel.lerp(targetVel, Math.min(1, dt * alignRate));
     } else if (onGround) {
-      vel.copy(fwd).multiplyScalar(Math.max(0, vel.dot(fwd)));
+      const forwardSpeed = Math.max(0, vel.dot(fwd));
+      vel.copy(fwd).multiplyScalar(forwardSpeed);
     }
 
     // Forces summation
@@ -237,41 +238,39 @@ export function createFlightPhysics(aircraftSpec) {
       accel.addScaledVector(vel, -(dragMag / p.mass) / speed);
     }
 
-    // Gravity
-    accel.y -= GRAVITY;
-
-    // Lift opposes gravity cleanly during normal flight (scaled realistically with speed & ground effect)
-    if (!onGround) {
-      const liftRatio = THREE.MathUtils.clamp(speed / Math.max(1, p.stallSpeed * 1.15), 0, 1.18);
+    if (onGround) {
+      // Runway normal force supports gravity while resting on tricycle landing gear!
+      accel.y = Math.max(0, accel.y);
+      const braking = airbrake || input.throttleDelta < -0.5;
+      const friction = braking ? 32.0 : 1.1;
+      if (speed > 0.2) {
+        accel.addScaledVector(vel, -friction / speed);
+      }
+      vel.addScaledVector(accel, dt);
+      if (throttle <= 0.02 && vel.length() < 0.35) {
+        vel.set(0, 0, 0);
+      }
+      if (fwd.y > 0.02 && vel.length() > p.stallSpeed * 0.65) {
+        vel.y = Math.max(0, vel.length() * fwd.y);
+      } else {
+        vel.y = 0;
+      }
+    } else {
+      accel.y -= GRAVITY;
+      const liftRatio = THREE.MathUtils.clamp(speed / Math.max(1, p.stallSpeed * 1.12), 0, 1.22);
       const stallPenalty = isStalling ? 0.42 : 1.0;
       const liftCancel = GRAVITY * liftRatio * liftRatio * groundEffect * stallPenalty;
-      accel.y += Math.min(GRAVITY * (mode === 'arcade' ? 1.06 : 1.02), liftCancel);
+      accel.y += Math.min(GRAVITY * (mode === 'arcade' ? 1.08 : 1.02), liftCancel);
 
-      // Gentle nose-drop torque in deep stall (realistic recovery cue)
       if (isStalling && mode === 'sim') {
         quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.35 * dt));
       }
+      vel.addScaledVector(accel, dt);
     }
 
-    // Integrate velocity & enforce top speed limit smoothly
-    vel.addScaledVector(accel, dt);
     const maxAllowed = p.maxSpeed * (afterburner ? 1.18 : 1.0);
     if (vel.length() > maxAllowed) {
       vel.setLength(maxAllowed);
-    }
-
-    // Ground rolling friction & airbrake / wheel braking on runway
-    if (onGround) {
-      const braking = airbrake || input.throttleDelta < -0.5;
-      const friction = braking ? 28.0 : 4.2;
-      const spd = vel.length();
-      if (spd > 0.65 && throttle > 0.02) {
-        vel.setLength(Math.max(0, spd - friction * dt));
-      } else if (spd > 0.35 && throttle <= 0.02) {
-        vel.setLength(Math.max(0, spd - friction * 2.5 * dt));
-      } else {
-        vel.set(0, 0, 0);
-      }
     }
 
     // Integrate position

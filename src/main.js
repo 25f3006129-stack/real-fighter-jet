@@ -1010,6 +1010,26 @@ function animate() {
     document.getElementById('hud-score').textContent = String(missionScore);
     document.getElementById('hud-lock-banner').classList.toggle('show', Boolean(selectedEnemy));
 
+    // Live contextual takeoff cue on the runway
+    const tutCard = document.getElementById('hud-tutorial-card');
+    if (st.onGround && currentMission?.goalType !== 'land') {
+      tutCard.classList.remove('hidden');
+      if (st.throttle < 0.7) {
+        tutCard.textContent = 'Hold SHIFT (or THR +) to increase throttle to 100%';
+      } else if (st.airspeed * 1.94384 < 82) {
+        tutCard.textContent = st.afterburner
+          ? 'Accelerating... hold S (or ↓ / ▲) once IAS passes 82 KTS'
+          : 'Press B for Afterburner — accelerating down runway...';
+      } else {
+        tutCard.textContent = 'Hold S (or ↓ / ▲) to lift off! Then press G to retract gear';
+      }
+    } else if (currentMission?.hints?.length && st.altitudeAGL < 180) {
+      tutCard.textContent = currentMission.hints[0];
+      tutCard.classList.remove('hidden');
+    } else if (currentMission?.goalType !== 'land') {
+      tutCard.classList.add('hidden');
+    }
+
     updateTargetMarkers(selectedEnemy);
     drawRadar(-tmpEuler.y, selectedEnemy);
 
