@@ -260,10 +260,26 @@ const OCEAN_FRAG = /* glsl */ `
     float specBroad = pow(max(dot(N, H), 0.0), 28.0) * 0.42;
     col += uSunColor * uSunIntensity * (specTight + specBroad) * mix(1.0, 0.28, uNightFactor);
 
-    // Shoreline & whitecap wave foam
-    float foamNoise = smoothstep(0.38, 0.78, noise(vWorldPos.xz * 0.22 + uTime * 0.28));
-    float foam = clamp(vFoam * foamNoise * 0.85, 0.0, 0.82);
-    vec3 foamCol = mix(vec3(0.76, 0.82, 0.86), uSunColor * 1.05, 0.35) * mix(1.0, 0.28, uNightFactor);
+    // Shoreline & whitecap wave foam + depth-based coastal surf transition!
+    float foamNoise = smoothstep(0.36, 0.78, noise(vWorldPos.xz * 0.22 + uTime * 0.28));
+    float shoreFoam = 0.0;
+    if (uSSRStrength > 0.01) {
+      vec4 clipSelf = uProjMatrix * (uViewMatrix * vec4(vWorldPos, 1.0));
+      vec2 selfUv = clipSelf.xy / max(0.001, clipSelf.w) * 0.5 + 0.5;
+      if (selfUv.x > 0.0 && selfUv.x < 1.0 && selfUv.y > 0.0 && selfUv.y < 1.0) {
+        float bedDist = getLinearDepth(texture2D(uSceneDepth, selfUv).x);
+        float surfDist = -((uViewMatrix * vec4(vWorldPos, 1.0)).z);
+        float waterDepth = max(0.0, bedDist - surfDist);
+        // Turquoise shallow water glow right next to beaches & piers
+        float shallow = 1.0 - smoothstep(0.0, 26.0, waterDepth);
+        col = mix(col, uWaterScatter * 1.45, shallow * 0.36);
+        // Animated breaking surf line right along rocks & shore
+        float surfWave = sin(waterDepth * 1.35 - uTime * 2.8 + foamNoise * 4.0) * 0.5 + 0.5;
+        shoreFoam = (1.0 - smoothstep(0.0, 11.0, waterDepth)) * (0.45 + 0.55 * surfWave * foamNoise);
+      }
+    }
+    float foam = clamp(max(vFoam * foamNoise * 0.85, shoreFoam * 0.92), 0.0, 0.9);
+    vec3 foamCol = mix(vec3(0.80, 0.86, 0.90), uSunColor * 1.05, 0.3) * mix(1.0, 0.30, uNightFactor);
     col = mix(col, foamCol, foam);
 
     // Exponential aerial perspective fog

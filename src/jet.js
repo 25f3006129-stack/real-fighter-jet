@@ -672,9 +672,46 @@ export function createFighterJet() {
     tailStrobe.visible = flash > 0.5;
   }
 
+  // Enable real directional shadows & self-shadowing across all solid aircraft parts
+  visual.traverse((obj) => {
+    if (obj.isMesh && obj.material && !obj.material.transparent && obj.material.blending !== THREE.AdditiveBlending) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+
+  // Soft grounded contact AO oval shadow beneath landing gear/fuselage on runway
+  const aoCanvas = document.createElement('canvas');
+  aoCanvas.width = 128;
+  aoCanvas.height = 128;
+  const aoCtx = aoCanvas.getContext('2d');
+  const aoGrad = aoCtx.createRadialGradient(64, 64, 8, 64, 64, 60);
+  aoGrad.addColorStop(0, 'rgba(4,6,10,0.62)');
+  aoGrad.addColorStop(0.6, 'rgba(4,6,10,0.28)');
+  aoGrad.addColorStop(1, 'rgba(4,6,10,0.0)');
+  aoCtx.fillStyle = aoGrad;
+  aoCtx.fillRect(0, 0, 128, 128);
+  const aoTex = new THREE.CanvasTexture(aoCanvas);
+  const jetContactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(17.5, 22.5),
+    new THREE.MeshBasicMaterial({
+      map: aoTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4
+    })
+  );
+  jetContactShadow.rotation.x = -Math.PI / 2;
+  jetContactShadow.position.set(0, -2.52, 0.2);
+  jetContactShadow.visible = false;
+  visual.add(jetContactShadow);
+
   return {
     root,
     visual,
+    jetContactShadow,
     leftTip,
     rightTip,
     leftExhaust,

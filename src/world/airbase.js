@@ -110,30 +110,55 @@ export function createAirbase(biome = getActiveBiome()) {
     opacity: 0.85
   });
 
-  // Main Runway Slab
-  const runway = new THREE.Mesh(new THREE.BoxGeometry(ab.width, 0.36, ab.length), asphaltMat);
+  // Grounded contact AO material beneath hangars, tower & apron edges
+  const contactAOMat = new THREE.MeshBasicMaterial({
+    color: 0x05080c,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3
+  });
+
+  // Main Runway Slab (polygonOffset prevents distance z-fighting against terrain!)
+  asphaltMat.polygonOffset = true;
+  asphaltMat.polygonOffsetFactor = -2;
+  asphaltMat.polygonOffsetUnits = -2;
+  const runway = new THREE.Mesh(new THREE.BoxGeometry(ab.width, 0.44, ab.length), asphaltMat);
   runway.receiveShadow = true;
   group.add(runway);
 
   // Extended Concrete Shoulders & Foundation Pad
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(ab.width + 78, 0.22, ab.length + 74), concreteMat);
-  pad.position.set(18, -0.1, 0);
+  concreteMat.polygonOffset = true;
+  concreteMat.polygonOffsetFactor = -1;
+  concreteMat.polygonOffsetUnits = -1;
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(ab.width + 112, 0.28, ab.length + 92), concreteMat);
+  pad.position.set(28, -0.14, 0);
   pad.receiveShadow = true;
   group.add(pad);
 
   // Taxiway connecting runway to apron
-  const taxi = new THREE.Mesh(new THREE.BoxGeometry(36, 0.28, ab.length * 0.72), concreteMat);
+  const taxi = new THREE.Mesh(new THREE.BoxGeometry(36, 0.34, ab.length * 0.72), concreteMat);
   taxi.position.set(ab.width * 0.5 + 22, -0.02, 16);
+  taxi.receiveShadow = true;
   group.add(taxi);
 
-  // Two arched military aircraft hangars
+  // Three arched military aircraft hangars (casting real shadows + grounded contact AO!)
   const hangarPositions = [-90, -28, 34];
   for (const hz of hangarPositions) {
     const hGroup = new THREE.Group();
     hGroup.position.set(ab.width * 0.5 + 48, 0, hz);
 
+    const hAO = new THREE.Mesh(new THREE.PlaneGeometry(34, 38), contactAOMat);
+    hAO.rotation.x = -Math.PI / 2;
+    hAO.position.y = 0.08;
+    hGroup.add(hAO);
+
     const baseWall = new THREE.Mesh(new THREE.BoxGeometry(28, 10, 32), hangarWallMat);
     baseWall.position.y = 5;
+    baseWall.castShadow = true;
+    baseWall.receiveShadow = true;
     hGroup.add(baseWall);
 
     const arch = new THREE.Mesh(
@@ -142,6 +167,8 @@ export function createAirbase(biome = getActiveBiome()) {
     );
     arch.rotation.z = Math.PI / 2;
     arch.position.y = 9.5;
+    arch.castShadow = true;
+    arch.receiveShadow = true;
     hGroup.add(arch);
 
     const door = new THREE.Mesh(
@@ -157,20 +184,30 @@ export function createAirbase(biome = getActiveBiome()) {
   // Control Tower with glass cab & rotating radar dome
   const towerX = ab.width * 0.5 + 44;
   const towerZ = 98;
+  const tAO = new THREE.Mesh(new THREE.PlaneGeometry(15, 15), contactAOMat);
+  tAO.rotation.x = -Math.PI / 2;
+  tAO.position.set(towerX, 0.08, towerZ);
+  group.add(tAO);
+
   const shaft = new THREE.Mesh(new THREE.BoxGeometry(9.5, 26, 9.5), concreteMat);
   shaft.position.set(towerX, 13, towerZ);
+  shaft.castShadow = true;
+  shaft.receiveShadow = true;
   group.add(shaft);
 
   const cab = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 6.2, 5.4, 8), towerGlassMat);
   cab.position.set(towerX, 28.2, towerZ);
+  cab.castShadow = true;
   group.add(cab);
 
   const cabRoof = new THREE.Mesh(new THREE.CylinderGeometry(8.8, 8.6, 1.4, 8), hangarRoofMat);
   cabRoof.position.set(towerX, 31.4, towerZ);
+  cabRoof.castShadow = true;
   group.add(cabRoof);
 
   const radarDish = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.2, 0.9), hangarWallMat);
   radarDish.position.set(towerX, 34.0, towerZ);
+  radarDish.castShadow = true;
   group.add(radarDish);
 
   const beacon = new THREE.Mesh(

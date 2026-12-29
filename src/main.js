@@ -942,6 +942,23 @@ function animate() {
   camMgr.update(dt, elapsed, physics.pos, physics.quat, physics.fwd, camState, appState === 'menu' || appState === 'loading', currentBiome.hasOcean, jet.visual);
 
   sunVec.set(...currentWeather.sunDir).normalize();
+  // Follow the aircraft with texel-snapped shadow camera (crisp shadows, zero swimming!)
+  const snapX = Math.round(physics.pos.x / 2) * 2;
+  const snapZ = Math.round(physics.pos.z / 2) * 2;
+  sunLight.target.position.set(snapX, physics.pos.y, snapZ);
+  sunLight.position.copy(sunLight.target.position).addScaledVector(sunVec, 420);
+  sunLight.target.updateMatrixWorld();
+  terrain.updateShadow(elapsed, sunLight, renderer.shadowMap.enabled);
+
+  // Soft contact AO oval shadow right beneath wheels when on/close to ground
+  if (jet.jetContactShadow) {
+    const showAO = camState.altitudeAGL < 14;
+    jet.jetContactShadow.visible = showAO;
+    if (showAO) {
+      jet.jetContactShadow.material.opacity = THREE.MathUtils.clamp(1.0 - camState.altitudeAGL / 14.0, 0, 1) * 0.65;
+    }
+  }
+
   post.renderFrame({
     scene,
     camera,

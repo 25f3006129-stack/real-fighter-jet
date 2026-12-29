@@ -380,16 +380,24 @@ export function createProceduralCity(initialPreset) {
   // ---------- 3. Iconic Cable-Stayed Harbor Bridge Across the Bay ----------
   const bridgeZ = -180;
   const bridgeY = 21.5;
-  const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(580, 3.2, 20), concreteMat);
+  // Bridge deck + deep concrete approach piers extending into seabed (eliminates floating strip look!)
+  const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(580, 3.6, 20), concreteMat);
   bridgeDeck.position.set(160, bridgeY, bridgeZ);
+  bridgeDeck.receiveShadow = true;
   group.add(bridgeDeck);
+
+  for (const pierX of [-95, -40, 15, 110, 200, 295, 375]) {
+    const subPier = new THREE.Mesh(new THREE.BoxGeometry(pierX === 15 || pierX === 295 ? 16 : 8, 68, pierX === 15 || pierX === 295 ? 28 : 16), concreteMat);
+    subPier.position.set(pierX, -13, bridgeZ);
+    group.add(subPier);
+  }
 
   // Bridge twin pylons + diagonal stay cables
   const cableMat = new THREE.MeshBasicMaterial({ color: 0xd9e6f2 });
   for (const px of [15, 295]) {
     for (const side of [-1, 1]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(6.5, 118, 5.2), concreteMat);
-      leg.position.set(px, bridgeY + 46, bridgeZ + side * 10.5);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(6.5, 152, 5.2), concreteMat);
+      leg.position.set(px, bridgeY + 29, bridgeZ + side * 10.5);
       leg.rotation.x = side * -0.04;
       group.add(leg);
     }

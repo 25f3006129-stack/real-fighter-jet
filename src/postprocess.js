@@ -167,6 +167,59 @@ const FINAL_FRAG = /* glsl */ `
   }
 `;
 
+// High-quality FXAA luminance-edge anti-aliasing (eliminates jagged wing, cable, mullion, and ring edges!)
+const FXAA_FRAG = /* glsl */ `
+  uniform sampler2D uTex;
+  uniform vec2 uInvRes;
+  varying vec2 vUv;
+
+  float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+  }
+
+  void main() {
+    vec3 rgbM = texture2D(uTex, vUv).rgb;
+    vec3 rgbNW = texture2D(uTex, vUv + vec2(-1.0, -1.0) * uInvRes).rgb;
+    vec3 rgbNE = texture2D(uTex, vUv + vec2( 1.0, -1.0) * uInvRes).rgb;
+    vec3 rgbSW = texture2D(uTex, vUv + vec2(-1.0,  1.0) * uInvRes).rgb;
+    vec3 rgbSE = texture2D(uTex, vUv + vec2( 1.0,  1.0) * uInvRes).rgb;
+
+    float lM  = luma(rgbM);
+    float lNW = luma(rgbNW);
+    float lNE = luma(rgbNE);
+    float lSW = luma(rgbSW);
+    float lSE = luma(rgbSE);
+
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    float range = lMax - lMin;
+
+    // Skip flat areas quickly to preserve crisp textures
+    if (range < max(0.0312, lMax * 0.125)) {
+      gl_FragColor = vec4(rgbM, 1.0);
+      return;
+    }
+
+    vec2 dir;
+    dir.x = -((lNW + lNE) - (lSW + lSE));
+    dir.y =  ((lNW + lSW) - (lNE + lSE));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uInvRes;
+
+    vec3 rgbA = 0.5 * (
+      texture2D(uTex, vUv + dir * (1.0 / 3.0 - 0.5)).rgb +
+      texture2D(uTex, vUv + dir * (2.0 / 3.0 - 0.5)).rgb
+    );
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+      texture2D(uTex, vUv + dir * -0.5).rgb +
+      texture2D(uTex, vUv + dir *  0.5).rgb
+    );
+    float lB = luma(rgbB);
+    gl_FragColor = vec4((lB < lMin || lB > lMax) ? rgbA : rgbB, 1.0);
+  }
+`;
+
 function createRT(w, h, withDepth = false, halfFloat = true) {
   const opts = {
     minFilter: THREE.LinearFilter,
@@ -203,6 +256,18 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
   let brightRT = createRT(Math.floor(w * 0.5), Math.floor(h * 0.5), false, true);
   let streakRT1 = createRT(Math.floor(w * 0.35), Math.floor(h * 0.25), false, true);
   let streakRT2 = createRT(Math.floor(w * 0.25), Math.floor(h * 0.2), false, true);
+  let aaRT = createRT(w, h, false, false);
+
+  const fxaaMat = new THREE.ShaderMaterial({
+    vertexShader: FULL_VERT,
+    fragmentShader: FXAA_FRAG,
+    uniforms: {
+      uTex: { value: null },
+      uInvRes: { value: new THREE.Vector2(1 / w, 1 / h) }
+    },
+    depthTest: false,
+    depthWrite: false
+  });
 
   const cloudCompMat = new THREE.ShaderMaterial({
     vertexShader: FULL_VERT,
@@ -286,7 +351,7 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
     w = Math.max(1, Math.floor(size.x || newW));
     h = Math.max(1, Math.floor(size.y || newH));
 
-    [ssrRT, hdrRT, compRT, cloudRT, rayRT, brightRT, streakRT1, streakRT2].forEach((rt) => rt.dispose());
+    [ssrRT, hdrRT, compRT, cloudRT, rayRT, brightRT, streakRT1, streakRT2, aaRT].forEach((rt) => rt.dispose());
     ssrRT = createRT(w, h, true, true);
     hdrRT = createRT(w, h, true, true);
     compRT = createRT(w, h, false, true);
@@ -295,6 +360,8 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
     brightRT = createRT(Math.max(64, Math.floor(w * 0.5)), Math.max(64, Math.floor(h * 0.5)), false, true);
     streakRT1 = createRT(Math.max(64, Math.floor(w * 0.35)), Math.max(32, Math.floor(h * 0.25)), false, true);
     streakRT2 = createRT(Math.max(64, Math.floor(w * 0.25)), Math.max(32, Math.floor(h * 0.2)), false, true);
+    aaRT = createRT(w, h, false, false);
+    fxaaMat.uniforms.uInvRes.value.set(1 / w, 1 / h);
   }
 
   function applyPreset(preset) {
@@ -432,7 +499,7 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
       renderer.render(fsScene, fsCam);
     }
 
-    // Pass 8: Final ACES Filmic composite to screen
+    // Pass 8: Final ACES Filmic composite into aaRT -> Pass 9: FXAA anti-aliasing to screen!
     finalMat.uniforms.uSceneTex.value = activeSceneTex;
     finalMat.uniforms.uGodRayTex.value = rayRT.texture;
     finalMat.uniforms.uStreakTex.value = streakRT2.texture;
@@ -441,6 +508,12 @@ export function createPostPipeline(renderer, initialPreset, qualityPreset) {
     finalMat.uniforms.uSpeedFactor.value = speedFactor;
     finalMat.uniforms.uGBlackout.value = gBlackout;
     fsQuad.material = finalMat;
+    renderer.setRenderTarget(aaRT);
+    renderer.render(fsScene, fsCam);
+
+    fxaaMat.uniforms.uTex.value = aaRT.texture;
+    fxaaMat.uniforms.uInvRes.value.set(1 / aaRT.width, 1 / aaRT.height);
+    fsQuad.material = fxaaMat;
     renderer.setRenderTarget(null);
     renderer.render(fsScene, fsCam);
   }
