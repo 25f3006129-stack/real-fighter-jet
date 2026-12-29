@@ -11,6 +11,17 @@ const PREVENT_CODES = new Set([
 
 export function createInputManager(settings, canvas, callbacks) {
   const keys = {};
+  const touchHold = {
+    pitchUp: false,
+    pitchDown: false,
+    rollLeft: false,
+    rollRight: false,
+    yawLeft: false,
+    yawRight: false,
+    throttleUp: false,
+    throttleDown: false,
+    fireCannon: false
+  };
   let rebindingAction = null;
   let rebindResolve = null;
 
@@ -48,6 +59,7 @@ export function createInputManager(settings, canvas, callbacks) {
     else if (e.code === kb.airbrake) callbacks.onAirbrake();
     else if (e.code === kb.afterburner) callbacks.onAfterburner();
     else if (e.code === 'KeyM') callbacks.onMuteToggle();
+    else if (e.code === 'KeyR' && callbacks.onRestart) callbacks.onRestart();
   };
 
   const onKeyUp = (e) => {
@@ -102,16 +114,23 @@ export function createInputManager(settings, canvas, callbacks) {
     let roll = 0;
     let yaw = 0;
     let throttleDelta = 0;
-    let fireCannon = Boolean(keys[kb.fireCannon]);
+    let fireCannon = Boolean(keys[kb.fireCannon] || touchHold.fireCannon);
 
-    if (keys[kb.pitchUp] || keys['ArrowDown']) pitch += 1;
-    if (keys[kb.pitchDown] || keys['ArrowUp']) pitch -= 1;
+    // Keyboard pitch & roll (respects invertPitch setting)
+    if (keys[kb.pitchUp] || keys['ArrowDown']) pitch += 1 * inv;
+    if (keys[kb.pitchDown] || keys['ArrowUp']) pitch -= 1 * inv;
     if (keys[kb.rollLeft] || keys['ArrowLeft']) roll += 1;
     if (keys[kb.rollRight] || keys['ArrowRight']) roll -= 1;
-    if (keys[kb.yawLeft]) yaw += 1;
-    if (keys[kb.yawRight]) yaw -= 1;
-    if (keys[kb.throttleUp] || keys['ShiftRight']) throttleDelta += 1;
-    if (keys[kb.throttleDown] || keys['ControlRight']) throttleDelta -= 1;
+    if (keys[kb.yawLeft] || touchHold.yawLeft) yaw += 1;
+    if (keys[kb.yawRight] || touchHold.yawRight) yaw -= 1;
+    if (keys[kb.throttleUp] || keys['ShiftRight'] || touchHold.throttleUp) throttleDelta += 1;
+    if (keys[kb.throttleDown] || keys['ControlRight'] || touchHold.throttleDown) throttleDelta -= 1;
+
+    // On-screen touch D-pad: ▲ ALWAYS climbs (pitch up), ▼ ALWAYS dives (pitch down)
+    if (touchHold.pitchUp) pitch += 1;
+    if (touchHold.pitchDown) pitch -= 1;
+    if (touchHold.rollLeft) roll += 1;
+    if (touchHold.rollRight) roll -= 1;
 
     // Gamepad API polling with dead zone
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -119,7 +138,7 @@ export function createInputManager(settings, canvas, callbacks) {
     if (pad) {
       const dz = settings.gamepadDeadzone ?? 0.14;
       roll += -deadzone(pad.axes[0] || 0, dz);
-      pitch += deadzone(pad.axes[1] || 0, dz);
+      pitch += deadzone(pad.axes[1] || 0, dz) * inv;
       yaw += -deadzone(pad.axes[2] || 0, dz);
       if (pad.buttons[7]?.pressed) throttleDelta += pad.buttons[7].value || 1;
       if (pad.buttons[6]?.pressed) throttleDelta -= pad.buttons[6].value || 1;
@@ -127,12 +146,20 @@ export function createInputManager(settings, canvas, callbacks) {
     }
 
     return {
-      pitch: Math.max(-1, Math.min(1, pitch)) * inv * sens,
+      pitch: Math.max(-1, Math.min(1, pitch)) * sens,
       roll: Math.max(-1, Math.min(1, roll)) * sens,
       yaw: Math.max(-1, Math.min(1, yaw)) * sens,
       throttleDelta: Math.max(-1, Math.min(1, throttleDelta)),
       fireCannon
     };
+  }
+
+  function setTouchHold(action, active) {
+    if (action in touchHold) touchHold[action] = Boolean(active);
+  }
+
+  function clearTouch() {
+    for (const k of Object.keys(touchHold)) touchHold[k] = false;
   }
 
   function startRebind(action, onDone) {
@@ -142,10 +169,13 @@ export function createInputManager(settings, canvas, callbacks) {
 
   function clearKeys() {
     for (const k of Object.keys(keys)) delete keys[k];
+    clearTouch();
   }
 
   return {
     poll,
+    setTouchHold,
+    clearTouch,
     startRebind,
     clearKeys,
     getGamepadName: () => gamepadName

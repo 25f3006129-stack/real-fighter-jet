@@ -573,6 +573,23 @@ function openDrawer(panel) {
       </p>
     `;
   }
+  // Prepend familiar "← BACK" button on every sub-panel for easy PC & mobile menu navigation
+  const firstHeading = elDrawer.querySelector('h3');
+  if (firstHeading) {
+    const bar = document.createElement('div');
+    bar.className = 'drawer-header-bar';
+    firstHeading.replaceWith(bar);
+    bar.appendChild(firstHeading);
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'drawer-back-btn';
+    backBtn.textContent = '← BACK';
+    backBtn.onclick = () => {
+      elDrawer.classList.add('hidden');
+      document.querySelectorAll('.menu-nav .nav-btn').forEach((b) => b.classList.remove('active'));
+    };
+    bar.appendChild(backBtn);
+  }
 }
 
 document.querySelectorAll('[data-panel]').forEach((b) => {
@@ -583,6 +600,17 @@ document.getElementById('btn-cam').onclick = () => {
   const n = camMgr.cycle();
   document.getElementById('hud-cam-name').textContent = n;
 };
+document.getElementById('btn-pad').onclick = (e) => {
+  const isCoarse = window.matchMedia('(pointer: coarse), (max-width: 900px)').matches;
+  if (isCoarse) {
+    document.body.classList.toggle('hide-touch');
+    e.currentTarget.classList.toggle('active', !document.body.classList.contains('hide-touch'));
+  } else {
+    document.body.classList.toggle('show-touch');
+    e.currentTarget.classList.toggle('active', document.body.classList.contains('show-touch'));
+  }
+};
+document.getElementById('btn-menu-quick').onclick = returnToMenu;
 document.getElementById('btn-pause').onclick = () => togglePause(true);
 document.getElementById('btn-resume').onclick = () => togglePause(false);
 document.getElementById('btn-restart-mission').onclick = () => currentMission && launchMission(currentMission);
@@ -594,6 +622,63 @@ document.getElementById('btn-pause-settings').onclick = () => {
 document.getElementById('btn-exit-menu').onclick = returnToMenu;
 document.getElementById('btn-retry-mission').onclick = () => currentMission && launchMission(currentMission);
 document.getElementById('btn-res-menu').onclick = returnToMenu;
+
+// Multi-touch / click on-screen flight control bindings
+document.querySelectorAll('[data-touch]').forEach((btn) => {
+  const act = btn.dataset.touch;
+  const down = (e) => {
+    e.preventDefault();
+    audio.unlock();
+    btn.classList.add('pressed');
+    input.setTouchHold(act, true);
+  };
+  const up = (e) => {
+    e.preventDefault();
+    btn.classList.remove('pressed');
+    input.setTouchHold(act, false);
+  };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('pointerleave', up);
+});
+
+document.querySelectorAll('[data-action]').forEach((btn) => {
+  const act = btn.dataset.action;
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio.unlock();
+    if (appState !== 'play') return;
+    if (act === 'afterburner') {
+      const st = physics.getState();
+      physics.setAfterburner(!st.afterburner);
+      showToast(!st.afterburner && st.throttle > 0.68 ? 'AFTERBURNER ON' : 'AFTERBURNER OFF');
+    } else if (act === 'missile') {
+      if (missilesReady > 0) {
+        const tgt = combat.enemies[selectedTargetIdx] || combat.enemies[0] || null;
+        combat.fireMissile(physics.pos, physics.quat, physics.vel, tgt);
+        missilesReady--;
+        renderMissilePips();
+      } else {
+        showToast('NO MISSILES READY');
+      }
+    } else if (act === 'target' && combat.enemies.length > 0) {
+      selectedTargetIdx = (selectedTargetIdx + 1) % combat.enemies.length;
+      showToast(`TARGET: ${combat.enemies[selectedTargetIdx].id}`);
+    } else if (act === 'gear') {
+      const down = physics.toggleGear();
+      audio.playGearToggle();
+      showToast(down ? 'LANDING GEAR DOWN' : 'LANDING GEAR RETRACTED');
+    } else if (act === 'airbrake') {
+      const brk = physics.toggleAirbrake();
+      showToast(brk ? 'AIRBRAKE DEPLOYED' : 'AIRBRAKE STOWED');
+    } else if (act === 'camera') {
+      const name = camMgr.cycle();
+      document.getElementById('hud-cam-name').textContent = name;
+      showToast(`CAM: ${name}`);
+    }
+  });
+});
 
 window.addEventListener('resize', () => {
   updateRendererSize();
@@ -927,6 +1012,54 @@ function animate() {
 
     updateTargetMarkers(selectedEnemy);
     drawRadar(-tmpEuler.y, selectedEnemy);
+
+    // Off-screen objective/target navigation arrow
+    const elNavPtr = document.getElementById('hud-nav-pointer');
+    const elNavLbl = document.getElementById('hud-nav-label');
+    const nextCp = activeCheckpoints.find((c) => !c.done);
+    let navTarget = null;
+    let navTag = '';
+    if (nextCp) {
+      navTarget = tmpA.set(nextCp.x, nextCp.y, nextCp.z);
+      navTag = 'WP';
+    } else if (selectedEnemy) {
+      navTarget = tmpA.copy(selectedEnemy.pos);
+      navTag = selectedEnemy.id;
+    } else if (currentMission?.goalType === 'land') {
+      const rw = airbase.getRunwayInfo();
+      navTarget = tmpA.set(rw.x, rw.y + 8, rw.z);
+      navTag = 'RWY';
+    }
+
+    if (navTarget) {
+      tmpProj.copy(navTarget).project(camera);
+      const behind = tmpProj.z > 1.0;
+      let sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+      let sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+      const inView = !behind && sx > 36 && sx < window.innerWidth - 36 && sy > 52 && sy < window.innerHeight - 52;
+      if (inView) {
+        elNavPtr.classList.add('hidden');
+      } else {
+        const cx = window.innerWidth * 0.5;
+        const cy = window.innerHeight * 0.5;
+        let dx = sx - cx;
+        let dy = sy - cy;
+        if (behind) { dx = -dx; dy = -dy; }
+        const ang = Math.atan2(dy, dx);
+        const padX = Math.max(86, cx - 58);
+        const padY = Math.max(76, cy - 58);
+        const ex = cx + Math.cos(ang) * padX * 0.85;
+        const ey = cy + Math.sin(ang) * padY * 0.85;
+        const distM = Math.round(navTarget.distanceTo(physics.pos));
+        elNavPtr.classList.remove('hidden');
+        elNavPtr.style.left = `${ex.toFixed(0)}px`;
+        elNavPtr.style.top = `${ey.toFixed(0)}px`;
+        elNavPtr.querySelector('.nav-chevron').style.transform = `rotate(${(ang + Math.PI * 0.5).toFixed(2)}rad)`;
+        elNavLbl.textContent = `${navTag} ${distM > 999 ? (distM / 1000).toFixed(1) + 'km' : distM + 'm'}`;
+      }
+    } else {
+      elNavPtr.classList.add('hidden');
+    }
   }
 
   // World updates

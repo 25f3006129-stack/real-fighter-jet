@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>VX-99 Valkyrie — 3D Combat Flight Simulator</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b141f'/%3E%3Cpath d='M16 4l4 10 8 5-8 2-2 7-2-2-2 2-2-7-8-2 8-5z' fill='%23ff9c42'/%3E%3C/svg%3E" />
     <meta
@@ -78,8 +78,10 @@
             <span class="lbl">SCR</span> <strong id="hud-score">0</strong>
           </div>
           <div class="hud-btns">
-            <button id="btn-cam" class="hud-chip" type="button">CAM: <span id="hud-cam-name">CHASE</span></button>
-            <button id="btn-pause" class="hud-chip" type="button">PAUSE</button>
+            <button id="btn-pad" class="hud-chip" type="button" title="Toggle On-Screen Controls">PAD</button>
+            <button id="btn-cam" class="hud-chip" type="button" title="Change Camera (C)">CAM: <span id="hud-cam-name">CHASE</span></button>
+            <button id="btn-menu-quick" class="hud-chip" type="button" title="Main Menu">MENU</button>
+            <button id="btn-pause" class="hud-chip" type="button" title="Pause (Esc)">PAUSE</button>
           </div>
         </div>
       </div>
@@ -105,6 +107,12 @@
         <div id="hud-warning-banner" class="hud-warning-banner"></div>
         <div id="hud-lock-banner" class="hud-lock-banner">LOCK</div>
         <div id="hud-tutorial-card" class="hud-tutorial-card hidden"></div>
+      </div>
+
+      <!-- Off-Screen Navigation Waypoint Pointer -->
+      <div id="hud-nav-pointer" class="hud-nav-pointer hidden" aria-hidden="true">
+        <span class="nav-chevron">▲</span>
+        <span id="hud-nav-label" class="nav-label">TGT 0m</span>
       </div>
 
       <!-- 3D Projected Target & Checkpoint Indicators -->
@@ -153,9 +161,42 @@
         <canvas id="hud-radar" width="112" height="112" class="hud-radar" aria-label="Tactical Radar"></canvas>
       </div>
 
+      <!-- On-Screen Touch / Click Flight Navigation Controls (auto-shown on phones/tablets, toggleable via PAD on PC) -->
+      <div id="touch-controls" class="touch-controls" aria-label="On-screen flight controls">
+        <div class="touch-left">
+          <div class="dpad">
+            <button type="button" class="t-btn d-up" data-touch="pitchUp" aria-label="Climb / Pitch Up">▲</button>
+            <button type="button" class="t-btn d-left" data-touch="rollLeft" aria-label="Roll Left">◄</button>
+            <button type="button" class="t-btn d-center" disabled aria-hidden="true">•</button>
+            <button type="button" class="t-btn d-right" data-touch="rollRight" aria-label="Roll Right">►</button>
+            <button type="button" class="t-btn d-down" data-touch="pitchDown" aria-label="Dive / Pitch Down">▼</button>
+          </div>
+          <div class="touch-yaw-row">
+            <button type="button" class="t-btn mini" data-touch="yawLeft" aria-label="Yaw Left">Q ◄</button>
+            <button type="button" class="t-btn mini" data-touch="yawRight" aria-label="Yaw Right">► E</button>
+          </div>
+        </div>
+
+        <div class="touch-right">
+          <div class="touch-thr-col">
+            <button type="button" class="t-btn thr" data-touch="throttleUp" aria-label="Throttle Up">THR +</button>
+            <button type="button" class="t-btn thr" data-touch="throttleDown" aria-label="Throttle Down">THR −</button>
+            <button type="button" class="t-btn mini accent" data-action="afterburner" aria-label="Afterburner">AB</button>
+          </div>
+          <div class="touch-act-grid">
+            <button type="button" class="t-btn fire" data-touch="fireCannon" aria-label="Fire Cannon">FIRE</button>
+            <button type="button" class="t-btn msl" data-action="missile" aria-label="Launch Missile">MSL</button>
+            <button type="button" class="t-btn mini" data-action="target" aria-label="Switch Target">TGT</button>
+            <button type="button" class="t-btn mini" data-action="gear" aria-label="Landing Gear">GEAR</button>
+            <button type="button" class="t-btn mini" data-action="airbrake" aria-label="Airbrake">BRK</button>
+            <button type="button" class="t-btn mini" data-action="camera" aria-label="Camera">CAM</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Bottom Status Strip -->
       <div class="hud-bottom">
-        <div id="hud-hint" class="hud-hint">W/S Pitch · A/D Roll · SHIFT/CTRL Throttle · B Afterburner · G Gear · X Brake · SPACE Gun · F Missile · TAB Target · ESC Pause</div>
+        <div id="hud-hint" class="hud-hint">WASD / Arrows Steer · Q/E Yaw · SHIFT/CTRL Throttle · B AB · G Gear · X Brake · SPACE Gun · F Missile · TAB Target · R Reset · ESC Pause</div>
         <div class="hud-bottom-right">
           <span id="hud-biome-weather">COASTAL · SUNNY</span>
           <strong id="hud-fps">-- FPS</strong>
