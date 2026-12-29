@@ -133,15 +133,15 @@ const VAPOR_FRAG = /* glsl */ `
         // Simple vertical/sun-facing self-shadow approximation
         float topLit = 0.62 + 0.38 * smoothstep(-3.0, 4.5, p.y);
         vec3 mistCol = mix(vec3(0.76, 0.84, 0.94), uSunColor * 1.18, 0.38 + 0.3 * sunAlign) * topLit * hg;
-        float alphaStep = 1.0 - exp(-dens * dt * 0.48);
+        float alphaStep = 1.0 - exp(-dens * dt * 0.22);
         accumLight += transmittance * mistCol * alphaStep;
         transmittance *= (1.0 - alphaStep);
-        if (transmittance < 0.03) break;
+        if (transmittance < 0.25) break;
       }
       t += dt;
     }
 
-    float finalAlpha = clamp(1.0 - transmittance, 0.0, 0.88);
+    float finalAlpha = clamp(1.0 - transmittance, 0.0, 0.36);
     if (finalAlpha < 0.01) discard;
     gl_FragColor = vec4(accumLight, finalAlpha);
   }

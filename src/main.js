@@ -334,6 +334,10 @@ function launchMission(mission) {
   audio.setPaused(false);
   input.clearKeys();
   showToast(mission.title.toUpperCase());
+
+  if (!settings.tutorialSeen) {
+    openGuide();
+  }
 }
 
 function endMission(success, subtitle) {
@@ -596,6 +600,37 @@ document.querySelectorAll('[data-panel]').forEach((b) => {
   b.onclick = () => openDrawer(b.dataset.panel);
 });
 document.querySelector('[data-menu-action="start"]').onclick = () => launchMission(CAMPAIGN_MISSIONS[0]);
+const elGuide = document.getElementById('guide-modal');
+function setGuideTab(tab) {
+  document.querySelectorAll('[data-guide-tab]').forEach((b) => b.classList.toggle('active', b.dataset.guideTab === tab));
+  document.getElementById('guide-pane-pc').classList.toggle('hidden', tab !== 'pc');
+  document.getElementById('guide-pane-mobile').classList.toggle('hidden', tab !== 'mobile');
+}
+function openGuide() {
+  const isTouch = window.matchMedia('(pointer: coarse), (max-width: 900px)').matches;
+  setGuideTab(isTouch ? 'mobile' : 'pc');
+  if (appState === 'play') {
+    appState = 'paused';
+    audio.setPaused(true);
+    input.clearKeys();
+  }
+  elGuide.classList.remove('hidden');
+}
+function closeGuide() {
+  settings.tutorialSeen = true;
+  saveSettings(settings);
+  elGuide.classList.add('hidden');
+  if (appState === 'paused' && elPause.classList.contains('hidden')) {
+    appState = 'play';
+    audio.setPaused(false);
+  }
+}
+document.querySelectorAll('[data-guide-tab]').forEach((b) => {
+  b.onclick = () => setGuideTab(b.dataset.guideTab);
+});
+document.getElementById('btn-guide-go').onclick = closeGuide;
+document.getElementById('btn-guide').onclick = openGuide;
+
 document.getElementById('btn-cam').onclick = () => {
   const n = camMgr.cycle();
   document.getElementById('hud-cam-name').textContent = n;
@@ -953,20 +988,21 @@ function animate() {
     jet.updateVisuals(elapsed, st.throttle, ctrl.pitch, ctrl.roll, ctrl.yaw, st);
 
     exhaustTick += dt;
-    if (exhaustTick > 0.03) {
+    if (exhaustTick > 0.06) {
       exhaustTick = 0;
-      if (st.throttle > 0.15) {
+      if (st.afterburner || (st.throttle > 0.65 && st.airspeed > 35)) {
         jet.leftExhaust.getWorldPosition(tmpA);
         jet.rightExhaust.getWorldPosition(tmpB);
-        particles.spawnExhaust(tmpA.x, tmpA.y, tmpA.z, physics.vel.x * 0.15, physics.vel.y * 0.15, physics.vel.z * 0.15, st.afterburner ? 1.0 : st.throttle * 0.65);
-        particles.spawnExhaust(tmpB.x, tmpB.y, tmpB.z, physics.vel.x * 0.15, physics.vel.y * 0.15, physics.vel.z * 0.15, st.afterburner ? 1.0 : st.throttle * 0.65);
+        const exThr = st.afterburner ? 1.0 : st.throttle * 0.72;
+        particles.spawnExhaust(tmpA.x, tmpA.y, tmpA.z, physics.vel.x * 0.1, physics.vel.y * 0.1, physics.vel.z * 0.1, exThr, st.airspeed);
+        particles.spawnExhaust(tmpB.x, tmpB.y, tmpB.z, physics.vel.x * 0.1, physics.vel.y * 0.1, physics.vel.z * 0.1, exThr, st.airspeed);
       }
-      // Realistic contrails ONLY at high altitude/cold air or high-G turns
-      if (settings.effects.contrails && (physics.pos.y > 260 || currentWeather.tempC < 0 || st.gLoad > 3.2)) {
+      // Thin realistic contrails ONLY at high altitude or high-G turns (never blocking runway/city view!)
+      if (settings.effects.contrails && (physics.pos.y > 380 || st.gLoad > 3.8)) {
         jet.leftTip.getWorldPosition(tmpA);
         jet.rightTip.getWorldPosition(tmpB);
-        particles.spawnContrail(tmpA.x, tmpA.y, tmpA.z, Math.min(1, st.airspeed / 180));
-        particles.spawnContrail(tmpB.x, tmpB.y, tmpB.z, Math.min(1, st.airspeed / 180));
+        particles.spawnContrail(tmpA.x, tmpA.y, tmpA.z, Math.min(0.85, st.airspeed / 220));
+        particles.spawnContrail(tmpB.x, tmpB.y, tmpB.z, Math.min(0.85, st.airspeed / 220));
       }
     }
 
@@ -1134,7 +1170,7 @@ function animate() {
     },
     speedFactor: THREE.MathUtils.clamp((camState.mach - 0.82) / 0.5, 0, 1),
     gBlackout: THREE.MathUtils.clamp((camState.gLoad - 5.2) / 4.2, 0, 0.65),
-    inCloudMist: physics.pos.y > currentWeather.cloudBase + 25 && physics.pos.y < currentWeather.cloudTop - 25 ? 0.14 : 0
+    inCloudMist: physics.pos.y > currentWeather.cloudBase + 25 && physics.pos.y < currentWeather.cloudTop - 25 ? 0.06 : 0
   });
 }
 

@@ -195,41 +195,43 @@ export function createParticleSystem(scene) {
 
   scene.add(smokePool.points, firePool.points, sparkPool.points);
 
-  function spawnExhaust(x, y, z, vx, vy, vz, throttle) {
-    const ab = Math.max(0, (throttle - 0.52) / 0.48);
-    if (ab > 0.08) {
+  function spawnExhaust(x, y, z, vx, vy, vz, throttle, airspeed = 100) {
+    const ab = Math.max(0, (throttle - 0.62) / 0.38);
+    // Sleek, tight incandescent afterburner flame core (never blocks jet or camera!)
+    if (ab > 0.12) {
       firePool.spawn({
-        x: x + (Math.random() - 0.5) * 0.35,
-        y: y + (Math.random() - 0.5) * 0.35,
-        z: z + (Math.random() - 0.5) * 0.35,
-        vx: vx + (Math.random() - 0.5) * 4,
-        vy: vy + (Math.random() - 0.5) * 4,
-        vz: vz + (Math.random() - 0.5) * 4,
-        sizeStart: 2.2 + ab * 1.6,
-        sizeEnd: 6.2 + ab * 5.0,
-        alpha: 0.42 + ab * 0.42,
-        life: 0.16 + ab * 0.14,
-        drag: 1.8,
+        x: x + (Math.random() - 0.5) * 0.16,
+        y: y + (Math.random() - 0.5) * 0.16,
+        z: z + (Math.random() - 0.5) * 0.16,
+        vx: vx + (Math.random() - 0.5) * 1.6,
+        vy: vy + (Math.random() - 0.5) * 1.6,
+        vz: vz + (Math.random() - 0.5) * 1.6,
+        sizeStart: 0.9 + ab * 0.55,
+        sizeEnd: 1.9 + ab * 1.1,
+        alpha: 0.22 + ab * 0.24,
+        life: 0.08 + ab * 0.05,
+        drag: 2.2,
         colorMode: 1
       });
     }
-    if (Math.random() < 0.72) {
+    // Modern stealth turbofans burn very clean — only faint heat wisps when airborne at high thrust!
+    if (airspeed > 35 && ab > 0.15 && Math.random() < 0.24) {
       smokePool.spawn({
-        x: x + (Math.random() - 0.5) * 0.6,
-        y: y + (Math.random() - 0.5) * 0.6,
-        z: z + (Math.random() - 0.5) * 0.6,
-        vx: vx * 0.25 + (Math.random() - 0.5) * 3,
-        vy: vy * 0.25 + 1.5 + Math.random() * 2,
-        vz: vz * 0.25 + (Math.random() - 0.5) * 3,
-        r: 0.72,
-        g: 0.74,
-        b: 0.78,
-        sizeStart: 1.8,
-        sizeEnd: 11.5 + ab * 5.5,
-        alpha: 0.16 + ab * 0.1,
-        life: 0.95 + Math.random() * 0.65,
-        drag: 0.9,
-        gravity: 2.4
+        x: x + (Math.random() - 0.5) * 0.25,
+        y: y + (Math.random() - 0.5) * 0.25,
+        z: z + (Math.random() - 0.5) * 0.25,
+        vx: vx * 0.15 + (Math.random() - 0.5) * 1.0,
+        vy: vy * 0.15 + 0.5,
+        vz: vz * 0.15 + (Math.random() - 0.5) * 1.0,
+        r: 0.85,
+        g: 0.88,
+        b: 0.92,
+        sizeStart: 0.75,
+        sizeEnd: 2.6,
+        alpha: 0.048,
+        life: 0.42,
+        drag: 1.2,
+        gravity: 0.6
       });
     }
   }
@@ -239,18 +241,18 @@ export function createParticleSystem(scene) {
       x,
       y,
       z,
-      vx: (Math.random() - 0.5) * 1.2,
-      vy: (Math.random() - 0.5) * 1.2,
-      vz: (Math.random() - 0.5) * 1.2,
+      vx: (Math.random() - 0.5) * 0.5,
+      vy: (Math.random() - 0.5) * 0.5,
+      vz: (Math.random() - 0.5) * 0.5,
       r: 0.94,
       g: 0.97,
       b: 1.0,
-      sizeStart: 1.15,
-      sizeEnd: 6.8,
-      alpha: 0.26 * strength,
-      life: 1.55 + Math.random() * 0.6,
-      drag: 0.45,
-      gravity: 0.25
+      sizeStart: 0.42,
+      sizeEnd: 2.35,
+      alpha: 0.11 * strength,
+      life: 0.95 + Math.random() * 0.35,
+      drag: 0.55,
+      gravity: 0.1
     });
   }
 
@@ -259,33 +261,35 @@ export function createParticleSystem(scene) {
       x,
       y,
       z,
-      vx: vx * 0.1,
-      vy: vy * 0.1,
-      vz: vz * 0.1,
-      sizeStart: 2.1,
-      sizeEnd: 4.5,
-      alpha: 0.85,
-      life: 0.14,
-      drag: 1.2,
+      vx: vx * 0.08,
+      vy: vy * 0.08,
+      vz: vz * 0.08,
+      sizeStart: 1.0,
+      sizeEnd: 2.1,
+      alpha: 0.52,
+      life: 0.09,
+      drag: 1.4,
       colorMode: 1
     });
-    smokePool.spawn({
-      x: x + (Math.random() - 0.5) * 0.5,
-      y: y + (Math.random() - 0.5) * 0.5,
-      z: z + (Math.random() - 0.5) * 0.5,
-      vx: (Math.random() - 0.5) * 2.5,
-      vy: 1.2 + Math.random() * 2.0,
-      vz: (Math.random() - 0.5) * 2.5,
-      r: 0.86,
-      g: 0.86,
-      b: 0.88,
-      sizeStart: 1.6,
-      sizeEnd: 12.0,
-      alpha: 0.48,
-      life: 2.2 + Math.random() * 0.9,
-      drag: 0.6,
-      gravity: 1.8
-    });
+    if (Math.random() < 0.65) {
+      smokePool.spawn({
+        x: x + (Math.random() - 0.5) * 0.25,
+        y: y + (Math.random() - 0.5) * 0.25,
+        z: z + (Math.random() - 0.5) * 0.25,
+        vx: (Math.random() - 0.5) * 1.2,
+        vy: 0.6 + Math.random() * 0.8,
+        vz: (Math.random() - 0.5) * 1.2,
+        r: 0.9,
+        g: 0.9,
+        b: 0.92,
+        sizeStart: 0.65,
+        sizeEnd: 3.6,
+        alpha: 0.2,
+        life: 1.05 + Math.random() * 0.4,
+        drag: 0.7,
+        gravity: 0.9
+      });
+    }
   }
 
   function spawnFlare(x, y, z, vx, vy, vz) {
@@ -391,53 +395,53 @@ export function createParticleSystem(scene) {
       drag: 0
     });
 
-    // 2. Expanding turbulent combustion fireball
-    const fireCount = Math.round(28 * Math.min(1.6, scale));
+    // 2. Crisp expanding fireball
+    const fireCount = Math.round(16 * Math.min(1.4, scale));
     for (let i = 0; i < fireCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const e = (Math.random() - 0.35) * Math.PI;
-      const spd = (14 + Math.random() * 32) * scale;
+      const spd = (12 + Math.random() * 24) * scale;
       firePool.spawn({
-        x: x + (Math.random() - 0.5) * 4 * scale,
-        y: y + (Math.random() - 0.5) * 4 * scale,
-        z: z + (Math.random() - 0.5) * 4 * scale,
+        x: x + (Math.random() - 0.5) * 2.5 * scale,
+        y: y + (Math.random() - 0.5) * 2.5 * scale,
+        z: z + (Math.random() - 0.5) * 2.5 * scale,
         vx: Math.cos(a) * Math.cos(e) * spd,
-        vy: Math.sin(e) * spd + 10 * scale,
+        vy: Math.sin(e) * spd + 8 * scale,
         vz: Math.sin(a) * Math.cos(e) * spd,
-        sizeStart: (7 + Math.random() * 6) * scale,
-        sizeEnd: (26 + Math.random() * 14) * scale,
-        alpha: 0.92,
-        life: 0.65 + Math.random() * 0.55,
-        drag: 1.5,
-        gravity: 6.5,
+        sizeStart: (4.5 + Math.random() * 3.5) * scale,
+        sizeEnd: (13 + Math.random() * 6) * scale,
+        alpha: 0.78,
+        life: 0.48 + Math.random() * 0.32,
+        drag: 1.6,
+        gravity: 5.5,
         colorMode: 1,
-        spin: 2.2
+        spin: 2.0
       });
     }
 
-    // 3. Billowing dark charcoal smoke plume rising with thermal buoyancy
-    const smokeCount = Math.round(30 * Math.min(1.6, scale));
+    // 3. Light, fast-clearing smoke plume (keeps air combat clear & readable!)
+    const smokeCount = Math.round(10 * Math.min(1.3, scale));
     for (let i = 0; i < smokeCount; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = (6 + Math.random() * 20) * scale;
-      const shade = 0.08 + Math.random() * 0.14;
+      const spd = (5 + Math.random() * 14) * scale;
+      const shade = 0.16 + Math.random() * 0.14;
       smokePool.spawn({
-        x: x + (Math.random() - 0.5) * 7 * scale,
-        y: y + (Math.random() - 0.5) * 6 * scale,
-        z: z + (Math.random() - 0.5) * 7 * scale,
+        x: x + (Math.random() - 0.5) * 4 * scale,
+        y: y + (Math.random() - 0.5) * 3 * scale,
+        z: z + (Math.random() - 0.5) * 4 * scale,
         vx: Math.cos(a) * spd,
-        vy: (8 + Math.random() * 20) * scale,
+        vy: (6 + Math.random() * 12) * scale,
         vz: Math.sin(a) * spd,
         r: shade * 1.1,
         g: shade * 1.0,
         b: shade * 0.95,
-        sizeStart: (9 + Math.random() * 6) * scale,
-        sizeEnd: (38 + Math.random() * 24) * scale,
-        alpha: 0.72,
-        life: 2.8 + Math.random() * 2.4,
-        drag: 0.85,
-        gravity: 5.5,
-        spin: 0.9
+        sizeStart: (4.5 + Math.random() * 3) * scale,
+        sizeEnd: (15 + Math.random() * 8) * scale,
+        alpha: 0.34,
+        life: 1.45 + Math.random() * 0.9,
+        drag: 0.95,
+        gravity: 4.0,
+        spin: 0.8
       });
     }
 
